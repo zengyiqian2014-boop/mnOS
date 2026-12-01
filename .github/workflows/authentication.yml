@@ -44,3 +44,13 @@ jobs:
             c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/factor_vm.cpp -lcrypto -o build/factor-vm
             build/factor-vm build/desktop amd64
             build/factor-vm build/desktop arm64'
+      - name: Boot overlapping large EFI payloads with 2 GiB RAM
+        run: |
+          docker run --rm --init --network none -v "$PWD/native:/native" -w /native \
+            mnos-native-builder bash tests/efi_large.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-efi-handoff-evidence
+          path: native/build/efi-large-evidence/*.log
+          retention-days: 14

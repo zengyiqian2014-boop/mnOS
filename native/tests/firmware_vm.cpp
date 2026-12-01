@@ -4,6 +4,7 @@
 #define main random_vm_main
 #include "random_vm.cpp"
 #undef main
+#include <cstdlib>
 
 static void run(std::vector<std::string> args) {
     pid_t p=fork();check(p>=0,"command fork");
@@ -67,6 +68,7 @@ int main(int argc,char **argv) {
                 "-tpmdev","emulator,id=tpm0,chardev=tpmsock","-device","tpm-tis,tpmdev=tpm0"});
             Guest vm(args,out/(present?"firmware-tpm-present.log":"firmware-tpm-missing.log"),2048);
             vm.enrollment(present);
+            if(std::getenv("MNOS_EXPECT_DEFERRED"))check(vm.output.find("deferred kernel copy after firmware handoff")!=std::string::npos,"Large-payload regression did not exercise deferred copying");
             if(present)check(vm.output.find("RNG: TPM 2.0 firmware seed ready")!=std::string::npos,"TPM firmware seed not used");
             std::cout<<"FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM "
                 <<(present?"allows enrollment":"missing fails closed")<<std::endl;

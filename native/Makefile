@@ -62,6 +62,8 @@ build/mnfs: tools/mnfs.c src/mnfs.c include/mnfs.h
 host-tests: uvc-tests
 	mkdir -p build
 	bash tests/source_parts.sh
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/efi_reclaim.c -o build/efi-reclaim-test
+	./build/efi-reclaim-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DMNOS_HOST_BLOCK_TEST -Iinclude tests/block.c src/block.c -o build/block-test
 	./build/block-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/firmware_rng.c src/csprng.c vendor/monocypher/monocypher.c -lcrypto -o build/firmware-rng-test

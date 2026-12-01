@@ -18,7 +18,8 @@ make -j4 GUEST="${GUEST:-0}" build/desktop/kernel-x86_64.elf
 clang-19 --target=x86_64-unknown-windows $flags -c arch/x86_64/efi.c -o build/desktop/amd64/loader.obj
 clang-19 --target=x86_64-unknown-windows $flags -c src/string.c -o build/desktop/amd64/string.obj
 clang-19 --target=x86_64-unknown-windows -c arch/x86_64/payload.S -o build/desktop/amd64/kernel.obj
-lld-link-19 /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /out:build/desktop/amd64/BOOTX64.EFI build/desktop/amd64/loader.obj build/desktop/amd64/string.obj build/desktop/amd64/kernel.obj
+clang-19 --target=x86_64-unknown-windows -c arch/x86_64/efi-copy.S -o build/desktop/amd64/efi-copy.obj
+lld-link-19 /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /out:build/desktop/amd64/BOOTX64.EFI build/desktop/amd64/loader.obj build/desktop/amd64/string.obj build/desktop/amd64/kernel.obj build/desktop/amd64/efi-copy.obj
 else
 make -f arch/arm64/Makefile -j4 GUEST="${GUEST:-0}" build/arm64/BOOTAA64.EFI
 cp build/arm64/BOOTAA64.EFI build/desktop/arm64/BOOTAA64.EFI

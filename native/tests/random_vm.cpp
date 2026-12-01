@@ -47,6 +47,8 @@ struct Guest {
             char bytes[16384];ssize_t n=recv(serial,bytes,sizeof bytes,0);check(n>0,"Serial closed");
             output.append(bytes,size_t(n));std::ofstream(log)<<output;
             check(output.find("PANIC:")==std::string::npos,"Kernel panic");
+            for(const char *error:{"Native low-memory reservation unavailable", "Not enough memory to stage the native kernel", "Native target overlaps protected firmware memory", "No memory for boot map"})
+                check(output.find(error)==std::string::npos,std::string("Firmware boot failed: ")+error+"; see "+log.string());
         }
     }
     void enter(const std::string &line,const std::string &expected) {

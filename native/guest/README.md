@@ -51,6 +51,18 @@ does not require a download. Installing additional packages with APT requires
 network access. An integrated installer is larger than the separate USB driver
 preview; compare filenames, checksums and package manifests, not size alone.
 
+On AMD64, a large EFI file can overlap the ELF's fixed low-memory destination:
+firmware selects the PE address while a temporary file buffer is still live.
+When a fixed allocation fails, the loader stages the ELF above its destination
+and copies it only after `ExitBootServices`. A separate assembly handoff uses
+its own stack and page tables while the original EFI image is overwritten.
+The final firmware map must cover the entire destination with reclaimable RAM;
+runtime services, ACPI/NVS, MMIO, holes and invalid descriptors are refused.
+Only the temporary ELF staging pages are returned to the physical allocator.
+`bash tests/efi_large.sh` exercises this path using a test-only 768 MiB payload
+on a 2 GiB QEMU machine, with TPM-backed enrollment and no-entropy refusal.
+The synthetic payload is never included in installation media.
+
 Before ISO packaging, `verify-image.sh` extracts the guest's init, desktop
 session, launchers and corresponding application sources. It compares them
 with the current build inputs, checks the executable architecture and validates
