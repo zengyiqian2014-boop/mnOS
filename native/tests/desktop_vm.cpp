@@ -215,6 +215,20 @@ struct VM {
                     output.find("I/O failed; remount required") == std::string::npos,
                 "guest storage failure\n" + output);
     }
+    void capture_guest_failure() {
+        if(!std::getenv("MNOS_TEST_LINUX_GUEST"))return;
+        // A host-console screenshot only shows periodic statistics. Preserve
+        // the actual guest display before unwinding/terminating the VM.
+        try {
+            const auto mark=output.size();send("linux resume\n");
+            const auto until=Clock::now()+5s;
+            while(Clock::now()<until&&output.find("UI: page 7",mark)==std::string::npos)poll_serial();
+            require(output.find("UI: page 7",mark)!=std::string::npos,"Cannot switch to the guest display");
+            screenshot(log.parent_path()/(log.stem().string()+"-linux-guest-failure.ppm"));
+        } catch(const std::exception &error) {
+            std::cerr<<"Guest failure screenshot unavailable: "<<error.what()<<'\n';
+        }
+    }
     void wait(const std::string &s, size_t mark = 0, unsigned seconds = 0, bool host_stats = false) {
         auto end = Clock::now() + (seconds ? std::chrono::seconds(seconds) :
             std::getenv("MNOS_TEST_LINUX_GUEST") ? 900s : 150s), last = Clock::now(), stats = last;
@@ -235,10 +249,15 @@ struct VM {
                             log.string() + ".ppm\"}}");
                 last = Clock::now();
             }
-            require(Clock::now() < end, "timeout: " + s + "\n" + output);
+            if(Clock::now()>=end) {
+                if(host_stats)capture_guest_failure();
+                throw std::runtime_error("timeout: "+s+"\n"+output);
+            }
             poll_serial();
-            require(output.find("\nMNOS_TEST_FAILURE_",mark)==std::string::npos,
-                    "guest prerequisite failed\n"+output.substr(mark));
+            if(output.find("\nMNOS_TEST_FAILURE_",mark)!=std::string::npos) {
+                if(host_stats)capture_guest_failure();
+                throw std::runtime_error("guest prerequisite failed\n"+output.substr(mark));
+            }
             if(host_stats && s.find("MNOS_APT_") != std::string::npos)
                 require(output.find("\nE: ",mark)==std::string::npos,"APT failed\n"+output.substr(mark));
             // Only commands sent from the host console may query host stats.
@@ -532,7 +551,8 @@ int main(int argc, char **argv) {
                 vm.command("linux send mnos-gui list > /root/gui-apps; grep -q firefox-esr.desktop /root/gui-apps && echo MNOS_GUI_DISCOVERY_PASS","\r\nMNOS_GUI_DISCOVERY_PASS\r\n",600);
                 // One X11 client waits in-process. Repeated dynamic linking of
                 // xdotool on an interpreted CPU competes with the real app.
-                vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { ps -eo pid,comm,stat,time; head -5 /proc/meminfo; tail -30 /run/mnos-gui/session.log; echo MNOS_TEST_FAILURE_window; }; }","linux-guest# ");
+                vm.command("linux send gui_diag() { DISPLAY=:0 xdotool search --onlyvisible --name . getwindowname %@; ps -eo pid,comm,stat,time; head -5 /proc/meminfo; tail -30 /run/mnos-gui/session.log; }","linux-guest# ");
+                vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { gui_diag; echo MNOS_TEST_FAILURE_window; }; }","linux-guest# ");
                 vm.command("linux open applications","UI: page 7");
                 vm.page_key("f5",4);
                 vm.command("linux send wait_gui 'mnOS Linux applications'","\r\nMNOS_WINDOW_PASS\r\n",1800);
@@ -542,7 +562,16 @@ int main(int argc, char **argv) {
                 vm.command("linux send mnos-gui open org.xfce.mousepad.desktop && wait_gui Mousepad","\r\nMNOS_WINDOW_PASS\r\n",1800);
                 vm.command("linux send printf '%s\\n' '<!doctype html><title>mnOS browser verification</title><h1>Linux GUI on mnOS</h1><canvas id=\"p\" width=\"400\" height=\"140\"></canvas>' > /root/browser.html; echo MNOS_HTML_READY","\r\nMNOS_HTML_READY\r\n");
                 vm.command("linux send printf '%s\\n' '<script>let c=document.getElementById(\"p\").getContext(\"2d\");c.fillStyle=\"#e34397\";c.fillRect(0,0,200,140);c.fillStyle=\"#59d6ea\";c.fillRect(200,0,200,140);</script>' >> /root/browser.html; echo MNOS_JS_READY","\r\nMNOS_JS_READY\r\n");
-                vm.command("linux send mnos-gui run firefox-esr --no-remote file:///root/browser.html && wait_gui Firefox 3500","\r\nMNOS_WINDOW_PASS\r\n",3600);
+                // The prior ARM64/TCG pass needed 13.35 billion instructions
+                // and 54 minutes of interpreter time for cold Firefox startup.
+                // After a security update, a run about 3% slower exhausted the
+                // old 3500-second limit with Firefox runnable and no disk errors.
+                // Keep a finite margin; still require the real mapped window
+                // and its JavaScript canvas, with no browser security downgrade.
+                auto browser_started=Clock::now();
+                std::cout<<"Firefox cold startup started "<<arch<<std::endl;
+                vm.command("linux send mnos-gui run firefox-esr --no-remote file:///root/browser.html && wait_gui Firefox 4500","\r\nMNOS_WINDOW_PASS\r\n",4600);
+                std::cout<<"Firefox window elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 vm.command("linux resume","UI: page 7");
                 auto browser_frame=build/(arch+"-linux-guest-firefox.ppm");
                 auto render_deadline=Clock::now()+3600s;
@@ -552,6 +581,7 @@ int main(int argc, char **argv) {
                     require(Clock::now()<render_deadline,"Firefox did not render the offline JavaScript canvas");
                     vm.poll_serial();std::this_thread::sleep_for(3s);
                 }
+                std::cout<<"Firefox startup and rendering elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 std::cout<<"LINUX APPLICATIONS PASS "<<arch<<": real GTK application center, installed desktop entry, Mousepad and Firefox JavaScript canvas\n";
                 vm.page_key("f5",4);
                 vm.command("linux send pkill -TERM firefox-esr; pkill -TERM mousepad; mnos-gui hide; echo MNOS_GUI_CLOSED","\r\nMNOS_GUI_CLOSED\r\n");

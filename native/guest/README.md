@@ -63,6 +63,15 @@ Only the temporary ELF staging pages are returned to the physical allocator.
 on a 2 GiB QEMU machine, with TPM-backed enrollment and no-entropy refusal.
 The synthetic payload is never included in installation media.
 
+The outer ARM64 QEMU/TCG test also interprets the original host, so cold browser
+startup can take much longer than on a directly executed host. A previous pass
+needed 13.35 billion guest instructions and 54 minutes of interpreter time before
+the Firefox window appeared. The window wait is bounded to 4500 seconds, followed
+by an independent check that the actual page's JavaScript paints its canvas.
+Tests record window/render timings; failures include visible X11 window titles,
+process/memory/session diagnostics and the guest display rather than only host
+statistics. Browser sandboxing and Debian security updates remain enabled.
+
 Before ISO packaging, `verify-image.sh` extracts the guest's init, desktop
 session, launchers and corresponding application sources. It compares them
 with the current build inputs, checks the executable architecture and validates
