@@ -134,6 +134,7 @@ jobs:
           done
           printf 'Authentication: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$AUTH_RUN" >> release/PROVENANCE.txt
           cp AUTHENTICATION.md release/
+          sh .github/scripts/native-performance.sh evidence release/PERFORMANCE.md
           bash native/guest/split-release-sources.sh release
           (cd release && shopt -s nullglob && files=(*.iso *.tar *.tar.part-* *.tar.gz *.config *.txt *.md *.tsv SOURCES.sha256 SOURCE-ARCHIVES.sha256) && sha256sum "${files[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
           cat > /tmp/native-notes.md <<EOF
@@ -167,6 +168,8 @@ jobs:
 
           [安装与客体测试](https://github.com/$GH_REPO/actions/runs/$SOURCE_RUN) · [认证测试](https://github.com/$GH_REPO/actions/runs/$AUTH_RUN)
           EOF
+          printf '\n' >> /tmp/native-notes.md
+          cat release/PERFORMANCE.md >> /tmp/native-notes.md
       - name: Publish the verified native preview
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         env:
