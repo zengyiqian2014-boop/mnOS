@@ -156,6 +156,9 @@ jobs:
           printf 'Native session regression: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$SESSION_RUN" >> release/PROVENANCE.txt
           tar -C session-evidence -czf release/native-session-validation.tar.gz .
           cp AUTHENTICATION.md release/
+          # Release attachments describe this validated image, not development
+          # wording such as "the next native build" from its source snapshot.
+          cp .github/release-docs/EDITIONS.md .github/release-docs/EDITIONS.zh.md release/
           sh .github/scripts/native-performance.sh evidence release/PERFORMANCE.md
           bash native/guest/split-release-sources.sh release
           (cd release && shopt -s nullglob && files=(*.iso *.tar *.tar.part-* *.tar.gz *.config *.txt *.md *.tsv SOURCES.sha256 SOURCE-ARCHIVES.sha256) && sha256sum "${files[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)

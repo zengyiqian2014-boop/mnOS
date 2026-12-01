@@ -11,6 +11,7 @@ on:
       - 'native/src/ui.c'
       - 'native/src/interrupts.c'
       - 'native/src/linux_guest.c'
+      - 'native/tests/desktop_vm.cpp'
   pull_request:
     paths:
       - '.github/scripts/native-timer-*'
@@ -20,6 +21,7 @@ on:
       - 'native/src/ui.c'
       - 'native/src/interrupts.c'
       - 'native/src/linux_guest.c'
+      - 'native/tests/desktop_vm.cpp'
 permissions:
   contents: read
 jobs:

@@ -254,6 +254,20 @@ struct VM {
                 throw std::runtime_error("timeout: "+s+"\n"+output);
             }
             poll_serial();
+            if(host_stats) {
+                // A refused host-to-guest command cannot produce its marker.
+                // Report the transport error immediately instead of waiting
+                // for a GUI timeout and mistaking it for an application fault.
+                for(const char *error:{
+                    "\nOUT: Linux input is too long; it was not sent.",
+                    "\nOUT: Wait for the queued Linux app before sending another command.",
+                    "\nOUT: Linux simulation is off or paused. Open a Linux app or resume first."}) {
+                    if(output.find(error,mark)!=std::string::npos) {
+                        capture_guest_failure();
+                        throw std::runtime_error("guest command was not delivered\n"+output.substr(mark));
+                    }
+                }
+            }
             if(output.find("\nMNOS_TEST_FAILURE_",mark)!=std::string::npos) {
                 if(host_stats)capture_guest_failure();
                 throw std::runtime_error("guest prerequisite failed\n"+output.substr(mark));
@@ -512,7 +526,7 @@ int main(int argc, char **argv) {
                 if(const char *proxy=std::getenv("MNOS_TEST_PROXY")) {
                     std::string p=proxy;
                     require(p.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/.-")==std::string::npos,"test proxy URL");
-                    vm.command("export http_proxy="+p,"linux-guest# ");
+                    vm.guest_command("export http_proxy="+p+"; echo MNOS_PROXY_READY","\r\nMNOS_PROXY_READY\r\n");
                 }
                 vm.command("printf '%s\\n' PERSISTED > /root/native-test; echo saved", "\r\nsaved\r\n");
                 vm.page_key("f5",4);
@@ -551,8 +565,11 @@ int main(int argc, char **argv) {
                 vm.command("linux send mnos-gui list > /root/gui-apps; grep -q firefox-esr.desktop /root/gui-apps && echo MNOS_GUI_DISCOVERY_PASS","\r\nMNOS_GUI_DISCOVERY_PASS\r\n",600);
                 // One X11 client waits in-process. Repeated dynamic linking of
                 // xdotool on an interpreted CPU competes with the real app.
-                vm.command("linux send gui_diag() { DISPLAY=:0 xdotool search --onlyvisible --name . getwindowname %@; ps -eo pid,comm,stat,time; head -5 /proc/meminfo; tail -30 /run/mnos-gui/session.log; }","linux-guest# ");
-                vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { gui_diag; echo MNOS_TEST_FAILURE_window; }; }","linux-guest# ");
+                // A prompt from the previous command can still be in transit.
+                // Wait for an executed, unique marker before sending the next
+                // definition so the bounded native input queue has drained.
+                vm.command("linux send gui_diag() { DISPLAY=:0 xdotool search --onlyvisible --name . getwindowname %@; ps -eo pid,comm,stat,time; head -5 /proc/meminfo; tail -30 /run/mnos-gui/session.log; }; echo MNOS_DIAG_READY","\r\nMNOS_DIAG_READY\r\n");
+                vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { gui_diag; echo MNOS_TEST_FAILURE_window; }; }; echo MNOS_WAITER_READY","\r\nMNOS_WAITER_READY\r\n");
                 vm.command("linux open applications","UI: page 7");
                 vm.page_key("f5",4);
                 vm.command("linux send wait_gui 'mnOS Linux applications'","\r\nMNOS_WINDOW_PASS\r\n",1800);

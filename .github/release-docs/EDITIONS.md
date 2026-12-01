@@ -1,0 +1,69 @@
+# Using this mnOS Native release
+
+[中文](EDITIONS.zh.md)
+
+The AMD64 and ARM64 ISOs in this release install the original C/assembly mnOS
+kernel and its native graphical desktop. Choose the ISO for the machine's CPU.
+The bundled Linux environment runs inside mnOS and is off until you enable it.
+The separate Linux Edition boots Debian Linux and is a different download.
+
+These are full offline images: the installer, native system, Linux kernel,
+Debian riscv64 filesystem and bundled applications are already present. Adding
+packages through APT requires network access. CI installs to a blank 16 GiB
+disk with 4 GiB RAM, removes the ISO and boots the installed system again.
+
+## Start applications and tools
+
+In the native terminal, run `linux open applications` and confirm. This opens
+the searchable application center. `linux open desktop` opens an Xterm;
+`linux start` opens the line-oriented Linux console. F5 returns to the host.
+Software interpretation is slow, especially during first startup; see
+[PERFORMANCE.md](PERFORMANCE.md) for this release's measured CI wall times.
+
+In the Linux terminal:
+
+```sh
+mnos-gui list
+mnos-gui show network
+mnos-tools list
+mnos-tools packages
+mnos-tools check
+mnos-tools help nmap
+mnos-gui open firefox-esr.desktop
+apt update
+apt install PACKAGE
+apt list --installed
+```
+
+Tool icons open the real tool's help in Xterm. Full-screen programs such as
+nano belong in Xterm. `help` is English; `help -cn` is Chinese.
+`TOOLKIT-CHECK.tsv` and `DEBIAN-PACKAGES.tsv` record the exact bundled inventory.
+`GUEST_BUILD.md` describes the build and tests. Necessary upstream dependencies,
+including GDB's Python libraries, remain installed; mnOS additions use C/C++.
+
+## Memory and saved data
+
+Before starting the guest, `linux memory 768` requests 768 MiB; `linux memory
+auto` uses up to 1 GiB, bounded by available host RAM. `linux status` shows its
+state. Each user has a private sparse 8 GiB guest data file. Run `poweroff` in
+Linux before `linux stop`; forced stop can lose unsaved guest changes.
+`linux pause` and `linux resume` retain memory. Closing a window leaves jobs
+running. Logging out stops the guest and clears its RAM, retaining its disk.
+
+## Compatibility
+
+The guest is a single RV64GC software CPU with X11, not hardware virtualization
+or a 3D accelerator. APT supports riscv64/all packages. Official AMD64/ARM64
+VS Code DEBs cannot run in this guest; use the separate Linux Edition for them.
+The interpreter runs as a bounded native kernel component, not a separate
+native user process or a certified security boundary. This preview is not a
+high-performance production server release. ARM64 QEMU virt/UEFI validation
+does not establish support for Apple Virtualization.framework or every ARM board.
+
+Password and optional authenticator setup are described in `AUTHENTICATION.md`.
+Native camera preview does not provide face authentication. A secure random
+source is required for account creation: CPU RNG, VirtIO RNG, or supported UEFI
+RNG/TPM services. Actual physical hardware support depends on the device.
+
+Use `support` or email report.mnos@proton.me / wrmfwv@163.com for bugs and
+hardware compatibility reports. Include the ISO filename and relevant logs.
