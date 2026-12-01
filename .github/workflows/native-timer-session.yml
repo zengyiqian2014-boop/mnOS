@@ -1,0 +1,54 @@
+name: Native session after sustained interpreter load
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/native-timer-*'
+      - '.github/scripts/build-native-timer-session.sh'
+      - '.github/workflows/native-timer-session.yml'
+      - 'native/src/auth.c'
+      - 'native/src/ui.c'
+      - 'native/src/interrupts.c'
+      - 'native/src/linux_guest.c'
+  pull_request:
+    paths:
+      - '.github/scripts/native-timer-*'
+      - '.github/scripts/build-native-timer-session.sh'
+      - '.github/workflows/native-timer-session.yml'
+      - 'native/src/auth.c'
+      - 'native/src/ui.c'
+      - 'native/src/interrupts.c'
+      - 'native/src/linux_guest.c'
+permissions:
+  contents: read
+jobs:
+  timer-session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build a diagnostic-only CPU load in the original host
+        run: |
+          docker build -t mnos-native-builder -f native/Builder.Dockerfile .
+          docker run --rm --network none -v "$PWD:/source" -w /source \
+            mnos-native-builder sh .github/scripts/build-native-timer-session.sh
+      - name: Check root transitions after ten minutes of interpreter load
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          docker run --rm --network none --device /dev/kvm \
+            -v "$PWD:/source" -w /source/native mnos-native-builder bash -ec '
+              set -o pipefail
+              build/native-timer-session build/timer-session 600 2>&1 | tee build/timer-session/test.log
+              grep -q "OUTER QEMU amd64 phase 1 accelerator KVM" build/timer-session/test.log
+              grep -q "TIMER SESSION PASS: 600 seconds" build/timer-session/test.log'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-timer-session-evidence
+          # Never upload the synthetic-load ISO as a usable system image.
+          path: |
+            native/build/timer-session/*.log
+            native/build/timer-session/*.ppm
+          retention-days: 14
