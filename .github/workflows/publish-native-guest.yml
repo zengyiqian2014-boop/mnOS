@@ -15,7 +15,7 @@ on:
       release_tag:
         description: Native edition preview tag matching the built filenames
         required: true
-        default: v0.10-native-preview.1
+        default: v0.11-native-preview.1
       authentication_run:
         description: Successful authentication run at the same source commit
         required: true
@@ -124,21 +124,28 @@ jobs:
             if [ "${images[0]}" != "$new" ]; then mv "${images[0]}" "$new"; fi
             grep -q "NATIVE LINUX GUEST PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX APPLICATIONS PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q "LINUX TOOLKIT PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "DESKTOP PASS $arch" "evidence/guest-validation-$arch.log"
             test -s "evidence/$arch-linux-guest-gui.ppm"
             test -s "evidence/$arch-linux-guest-consent.ppm"
             test -s "evidence/$arch-linux-guest-applications.ppm"
             test -s "evidence/$arch-linux-guest-firefox.ppm"
+            test -s "evidence/$arch-linux-guest-toolkit.ppm"
           done
           printf 'Authentication: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$AUTH_RUN" >> release/PROVENANCE.txt
           cp AUTHENTICATION.md release/
-          (cd release && sha256sum *.iso *.tar *.tar.gz *.config *.txt *.md *.tsv SOURCES.sha256 > SHA256SUMS && sha256sum -c SHA256SUMS)
+          bash native/guest/split-release-sources.sh release
+          (cd release && shopt -s nullglob && files=(*.iso *.tar *.tar.part-* *.tar.gz *.config *.txt *.md *.tsv SOURCES.sha256 SOURCE-ARCHIVES.sha256) && sha256sum "${files[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
           cat > /tmp/native-notes.md <<EOF
           自研 C / 汇编内核和原生 GUI，AMD64 / ARM64 图形安装 ISO。
 
           离线 ISO 内含原生系统、Linux 6.12、Debian riscv64、APT、Xorg、Xterm、twm、C++ 应用中心、Firefox ESR、Thunar、Mousepad、C++ 工具链和基础命令。安装和启动随附桌面无需下载；使用 APT 添加软件需要网络。
 
           原生桌面用 linux open applications 打开 Linux 应用中心，自动发现和搜索已安装的桌面应用。安装按钮打开真实 APT 终端。客体内 mnos-gui list 列应用，mnos-gui open 桌面ID 启动桌面应用，mnos-gui run 程序 [参数] 运行其他程序；复用一个 X11 会话。
+
+          新增 32 个离线工具入口，按网络、逆向分析、密码校验、编译开发和系统工具分类：包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、OpenSSL、GCC/G++、NASM、CMake、Git 和 Htop。点击图标在终端里打开该工具的真实帮助。mnos-tools list / packages / check 查看工具、对应软件包和安装状态，mnos-tools help -cn 查看中文说明；mnos-gui show network 打开网络类别。GDB 所需的 Python 库作为上游依赖保留，mnOS 新增程序由 C++ 编写。GCC 生成 riscv64 程序；NASM 生成的 x86 程序不能在当前客体直接执行。
+
+          AMD64 原生 ATA 驱动协商每次最多 16 扇区的 READ/WRITE MULTIPLE，减少 PIO 状态轮询；不支持该能力的磁盘使用单扇区路径。保留写入刷新和错误处理，并验证慢磁盘完成等待。该改动不代表硬件虚拟化或已测得的整体性能倍数。
 
           mnos-pkg install 对明确指定的 Python 相关包和 linux-libc-dev 增加默认取消的确认，随后仍保留 APT 自己的提示。头文件占用磁盘，不作为运行时库加载，安装本身不会造成内存泄漏。直接调用上游 apt 不增加此提示。
 
@@ -154,7 +161,7 @@ jobs:
 
           这是单核 RV64GC 软件解释器，没有硬件虚拟化或 3D 加速。APT 支持 riscv64 / all 软件包，不能直接运行 AMD64 / ARM64 的 DEB。随附 Firefox ESR 使用 Debian riscv64 构建；官方 AMD64/ARM64 VS Code 和完整 CTF 工作台仍请使用独立的 Linux Edition。软件解释较慢，应用兼容性须逐项测试；不宣称高性能生产服务器、全部硬件兼容或普通摄像头安全解锁已完成。
 
-          两种架构均通过真实安装、移除 ISO 后启动、APT 更新及安装、应用中心、Mousepad、Firefox JavaScript 绘图、键盘鼠标和持久化测试；同一源码的验证器、包管理事务及 GTK 应用中心测试通过。实际文件大小、校验和、完整包清单、对应源码及截图日志见附件。旧 USB 驱动预览 ISO 不含本次 Linux 应用环境。
+          两种架构均通过真实安装、移除 ISO 后启动、APT 更新及安装、应用中心、Mousepad、Firefox JavaScript 绘图、键盘鼠标和持久化测试；还实际编译并执行 C++ 程序、命中 GDB 断点、记录 Strace 系统调用、用 Nmap 探测客体本机端口并打开工具帮助窗口。同一源码的验证器、包管理事务及 GTK 应用中心测试通过。实际文件大小、校验和、完整包清单、对应源码及截图日志见附件。超过 GitHub 单文件上限的对应源码以编号分卷提供，重组说明见 SOURCE-ARCHIVES.md。旧 USB 驱动预览 ISO 不含本次 Linux 应用环境。
 
           [安装与客体测试](https://github.com/$GH_REPO/actions/runs/$SOURCE_RUN) · [认证测试](https://github.com/$GH_REPO/actions/runs/$AUTH_RUN)
           EOF

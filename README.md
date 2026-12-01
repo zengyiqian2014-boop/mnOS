@@ -21,11 +21,12 @@ command manages signed feature packages, updates and component-version rollback;
 selected components. Updates first verify the signed GitHub Raw version index.
 `mnos --uninstall PACKAGE` removes packages with a toolchain guard. See
 [resource details](live/update/RELEASE.md) and `help apt` / `help updates`.
-The released USB preview is a small native-system installer; it does not include
-the new Linux application environment. The current development source adds a
-bundled Debian riscv64 filesystem, APT, X11, original VirtIO networking and private
-persistent guest storage. Its complete native installation tests are still in
-progress; no new integrated release is claimed here. See [build and test details](native/guest/README.md).
+Native 0.10 integrates Debian riscv64, APT, X11, Firefox ESR, the C++ application
+center, original VirtIO networking and private persistent guest storage. Both
+published images passed native installation and GUI/APT/persistence tests. The
+older small USB preview does not contain this environment. Current development
+adds a 32-entry offline toolkit and native ATA multi-sector I/O; those additions
+require the next tested release. See [build and test details](native/guest/README.md).
 
 **Current development: two distinct editions.** [Native Edition and Linux Edition](EDITIONS.md)
 have separate installers and honest runtime labels. The native GUI now has an
@@ -35,16 +36,17 @@ The new guest uses RV64GC/LP64D binaries. AMD64/ARM64 DEBs, official VS Code,
 hardware virtualization and accelerated 3D are outside its present compatibility.
 See the edition guide for commands, permissions, build steps and limits.
 
-**Native Edition 0.6 Preview 1 is available:**
-[AMD64 installer](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.6-native-preview.1/mnOS-native-0.6-preview.1-amd64.iso)
-· [ARM64 installer](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.6-native-preview.1/mnOS-native-0.6-preview.1-arm64.iso)
-· [Checksums, source and tested scope](https://github.com/zengyiqian2014-boop/mnOS/releases/tag/v0.6-native-preview.1).
-Both architectures passed GUI installation, disk boot without the ISO and actual Linux guest commands.
-Linux simulation is off by default. Opening a supported Linux console app asks for
-confirmation; Settings can disable it and clear guest RAM immediately. This preview
-adds password/authenticator enrollment and idle guest yielding. The published
-images passed QEMU installation and disk boot tests on both architectures;
-see the release evidence and source provenance.
+**Native Edition 0.10 Preview 1 is available:**
+[AMD64 installer, 620.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.10-native-preview.1/mnOS-native-0.10-preview.1-amd64.iso)
+· [ARM64 installer, 619.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.10-native-preview.1/mnOS-native-0.10-preview.1-arm64.iso)
+· [Checksums, source and tested scope](https://github.com/zengyiqian2014-boop/mnOS/releases/tag/v0.10-native-preview.1).
+Both architectures passed GUI installation, disk boot without the ISO, APT
+update/install, real Mousepad and Firefox JavaScript rendering, input and disk
+persistence. Linux simulation is off by default; `linux open applications` asks
+for confirmation. Settings can stop it and clear its RAM. The guest is a single
+interpreted RV64 CPU, not hardware virtualization. This image does not contain
+official VS Code or the complete Linux Edition CTF workbench. See the release's
+package manifest, evidence and source provenance.
 
 ![Actual native desktop executing Linux guest programs](assets/native-linux-guest.png)
 

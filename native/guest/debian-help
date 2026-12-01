@@ -12,6 +12,13 @@ mnOS Linux 环境（Debian riscv64）
   dpkg -i 文件.deb           安装 riscv64 或 all 架构的 DEB；缺依赖时用 apt -f install。
   mnos-gui show              启动/显示应用中心，可搜索已安装的图形应用。
   mnos-gui list              列出可见桌面应用的 ID 和名称。
+  mnos-gui show network      打开网络工具类别；list network 只列此类别。
+  mnos-tools list [类别]     列出随附工具、软件包和安装状态。
+  mnos-tools categories      列出 network/reverse/crypto/development/system。
+  mnos-tools help 工具ID     查看用途、示例和工具自己的帮助。
+  mnos-tools open 工具ID     在图形终端里打开帮助，例如 open nmap。
+  mnos-tools run 工具ID 参数 直接执行工具，参数不经过 shell 展开。
+  mnos-tools packages/check  列出对应包 / 检查随附工具是否仍然齐全。
   mnos-gui open 桌面ID       例如 mnos-gui open firefox-esr.desktop。
   mnos-gui run 程序 [参数]   在同一个 X11 会话中启动程序，参数不经过 shell 展开。
   mnos-gui desktop           打开图形会话，隐藏应用中心。
@@ -24,6 +31,10 @@ mnOS Linux 环境（Debian riscv64）
 程序的完整参数请用 程序 --help；APT 帮助用 apt --help。
 应用中心读取可见的 .desktop 条目，安装后自动更新；没有条目的程序可用 run。
 安装按钮打开真实 APT 终端，并保留依赖及磁盘用量确认。
+离线工具包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、
+OpenSSL、GCC/G++、NASM、CMake、Git 等，点图标会打开帮助。GDB 所需的
+Python 库作为依赖保留；没有加入 Python 编写的 mnOS 程序。
+GCC 默认生成 riscv64 程序；NASM 生成的 x86 程序不能在此客体直接运行。
 额外提示只检查 mnos-pkg 明确指定的包；直接调用 apt 不增加该提示。
 这里的 root 只管理客体。宿主原生内核没有替换成 Linux。
 安装后的系统把修改保存到当前宿主用户的 linux-data.img；未安装的试用
@@ -44,6 +55,13 @@ mnOS Linux environment (Debian riscv64)
   dpkg -i FILE.deb           Install a riscv64/all DEB; apt -f install repairs dependencies.
   mnos-gui show              Start/show the searchable installed application center.
   mnos-gui list              List visible desktop application IDs and names.
+  mnos-gui show network      Show network tools; list network lists that category.
+  mnos-tools list [CATEGORY] List bundled tools, their packages and availability.
+  mnos-tools categories      List network/reverse/crypto/development/system.
+  mnos-tools help TOOL       Show purpose, an example and the program's own help.
+  mnos-tools open TOOL       Open help in an X terminal, for example: open nmap.
+  mnos-tools run TOOL [ARG]  Execute a tool directly, without shell expansion.
+  mnos-tools packages/check List corresponding packages / check all tools exist.
   mnos-gui open DESKTOP_ID   For example: mnos-gui open firefox-esr.desktop.
   mnos-gui run PROGRAM [ARG] Start a program in the same X11 session; no shell expansion.
   mnos-gui desktop           Start the graphical session; hide the application center.
@@ -56,7 +74,11 @@ Linux commands run directly here: ls, cp, mv, cat, ps, ip, df, etc.
 Use PROGRAM --help or apt --help for each program's full usage.
 The center discovers visible .desktop entries and refreshes after installation.
 Use run for programs without an entry. Install opens a real APT terminal, keeping
-its dependency and disk-space confirmation. The extra notice checks explicitly
+its dependency and disk-space confirmation. The offline toolkit includes Nmap,
+Netcat, Socat, Tcpdump, GDB, Strace, Binutils, OpenSSL, GCC/G++, NASM, CMake and Git.
+Tool icons open help. GDB's required Python libraries stay as dependencies;
+mnOS's own tools are C++. GCC targets riscv64; NASM's x86 output cannot run here.
+The extra notice checks explicitly
 named mnos-pkg targets; invoking apt directly does not add that notice.
 Guest root is not host root; the original mnOS kernel remains the host.
 Installed systems keep changes in the current host user's linux-data.img.

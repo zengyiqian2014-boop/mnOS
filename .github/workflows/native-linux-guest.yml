@@ -77,9 +77,11 @@ jobs:
           mkdir candidate
           grep -q "NATIVE LINUX GUEST PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "LINUX APPLICATIONS PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          grep -q "LINUX TOOLKIT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "DESKTOP PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           cp "native/build/desktop/mnOS-0.4-desktop-installer-$ARCH.iso" "candidate/mnOS-native-linux-apps-preview-$ARCH.iso"
           cp native/build/guest/DEBIAN-PACKAGES.tsv "candidate/DEBIAN-PACKAGES-$ARCH.tsv"
+          cp native/build/guest/TOOLKIT-CHECK.tsv "candidate/TOOLKIT-CHECK-$ARCH.tsv"
           printf '%s\n' "$GITHUB_SHA" > "candidate/SOURCE_COMMIT-$ARCH.txt"
           (cd native/build/desktop && tar -czf "../../../candidate/validation-$ARCH.tar.gz" -- *.log *-linux-guest*.ppm *-support.ppm)
           if [ "$ARCH" = amd64 ]; then
@@ -126,9 +128,12 @@ jobs:
             tar -xf "release/validation-$arch.tar.gz" -C evidence
             grep -q "NATIVE LINUX GUEST PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX APPLICATIONS PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q "LINUX TOOLKIT PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "DESKTOP PASS $arch" "evidence/guest-validation-$arch.log"
           done
           cmp release/DEBIAN-PACKAGES-amd64.tsv release/DEBIAN-PACKAGES-arm64.tsv
+          cmp release/TOOLKIT-CHECK-amd64.tsv release/TOOLKIT-CHECK-arm64.tsv
+          cp release/TOOLKIT-CHECK-amd64.tsv release/TOOLKIT-CHECK.tsv
           cp release/DEBIAN-PACKAGES-amd64.tsv release/DEBIAN-PACKAGES.tsv
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM allows enrollment' evidence/firmware-validation.log
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM missing fails closed' evidence/firmware-validation.log

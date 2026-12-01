@@ -8,7 +8,14 @@ virtualization. See [edition boundaries](../../EDITIONS.md).
 
 The guest includes APT, glibc, a dynamic linker, Xorg/fbdev, Xterm, twm,
 the C++ mnOS application center, Firefox ESR, Mousepad, Thunar, the C++ toolchain,
-standard file/process/network commands and nano. Software must have a riscv64
+standard file/process/network commands, nano and a categorized offline toolkit.
+The toolkit contains 32 entries backed by 28 Debian packages: Nmap, Netcat,
+Socat, Tcpdump, Curl, Dig, Traceroute, OpenSSH, IP/SS, GDB, Strace, Binutils,
+File/XXD, OpenSSL/SHA-256, GCC/G++, GNU assembler, NASM, Make, CMake, Ninja,
+pkg-config, Git, Htop, Lsof, Lsblk and Unzip. This is a starting network/reversing
+toolkit, not a claim to include every CTF framework. GDB's required Python
+libraries are retained as upstream dependencies; the launcher is C++.
+Software must have a riscv64
 or architecture-independent build. An AMD64 or ARM64 DEB is not translated into
 another architecture by unpacking it. Official VS Code AMD64/ARM64 packages
 therefore remain a Linux Edition feature; arbitrary applications and 3D/GPU
@@ -69,6 +76,13 @@ apt update
 apt install x11-utils
 apt list --installed
 mnos-gui list
+mnos-gui show network
+mnos-gui list reverse
+mnos-tools list
+mnos-tools packages
+mnos-tools help nmap
+mnos-tools open gdb
+mnos-tools check
 mnos-gui open firefox-esr.desktop
 mnos-gui run mousepad /root/example.txt
 # In Xterm, applications open real windows:
@@ -93,6 +107,16 @@ Requests use a private Unix socket with peer-UID checks and bounded async reads.
 Closing the center hides its window, leaving other applications running.
 If a launched child exits with an error or signal, the center reopens with the
 failure and records it in `/run/mnos-gui/session.log`.
+
+The category selector combines with text search: Applications, Network, Reverse
+engineering, Cryptography, Development and System. Tool icons open a terminal
+with the tool's purpose, example and its own help; they do not launch a scan or
+modify a device. `mnos-tools run TOOL [ARG...]` executes the actual tool directly
+from a standard system directory, preserving literal arguments and exit status.
+Commands can also be run by their normal names. `mnos-tools check` fails if any
+catalog executable is missing, including after an APT removal. `mnos-tools help
+-cn` is Chinese; `--help` is English. GCC produces riscv64 executables; NASM's
+x86 output requires another execution environment.
 
 `mnos-pkg install` asks an additional default-no confirmation for explicitly named
 Python packages and `linux-libc-dev`. APT still shows dependencies and its own
@@ -127,6 +151,11 @@ each bio into a bounded contiguous buffer, so one host transaction persists the
 request instead of committing every 4 KiB page separately. Older hosts retain
 the 4 KiB fallback. This is synchronous batching: a successful write still
 finishes the MNFS transaction before returning, and PREFLUSH/FUA are preserved.
+The AMD64 ATA driver additionally negotiates up to 16 sectors per MULTIPLE PIO
+phase. Unadvertised or rejected MULTIPLE mode keeps single-sector commands;
+partial I/O errors are returned without retrying writes. Cache flushes and
+30-second device timeouts remain. This reduces status polling, but is not a
+measurement of overall speed and does not add DMA or hardware virtualization.
 Supervisor-only SBI extension `0x09004d4e` provides:
 
 - Read-only bundled SquashFS and the private writable data file, never a raw host disk.
@@ -154,7 +183,9 @@ install to a new disk, remove the ISO, boot the original kernel, authenticate,
 write a 1 MiB binary file and verify its checksum again after guest poweroff,
 run signed APT update/install over native VirtIO, open X11, deliver real input,
 discover installed apps, open the real GTK center and Mousepad, and check pixels
-painted by JavaScript in a real Firefox window,
+painted by JavaScript in a real Firefox window, compile and execute C++, hit a
+GDB breakpoint, record real syscalls with Strace, discover a loopback service
+with Nmap, and open a categorized tool's help in Xterm,
 shut down and verify package/file persistence. `MNOS_TEST_PROXY` can set a test
 network proxy; no development proxy is baked into the image.
 
@@ -177,12 +208,19 @@ installed RV64 guest. The tests also boot without CPU/VirtIO random devices to
 exercise the UEFI TPM entropy fallback and refusal when all trusted sources are absent.
 
 `bash native/tests/gui_apps.sh` separately tests the GTK service and CLI under
-Xvfb: window-wait timeouts, hidden/renamed/reparented windows, desktop discovery, hidden entries, literal arguments and a
+Xvfb: window-wait timeouts, hidden/renamed/reparented windows, desktop discovery,
+tool categories and a real help terminal, hidden entries, literal arguments and a
 silent client's inability to block the UI. These hosted checks complement the
 native boot tests; they do not replace them. Firefox runs with its standard
 sandbox; the guest kernel enables user namespaces and seccomp for that purpose.
 
 ## Sources and licenses
+
+The release publisher verifies corresponding sources before upload. Archives
+above the per-asset size limit are split into numbered parts without dropping
+files. `SOURCE-ARCHIVES.sha256` retains each original archive's hash;
+`SOURCE-ARCHIVES.md` explains reassembly, and `SHA256SUMS` checks each
+downloaded part against the release manifest. No padding is added to the ISO.
 
 Linux and `mnos_devices.c` use GPL-2.0-only; BusyBox uses GPL-2.0-only; musl uses
 MIT. Native interpreter/device/UI code uses GPL-3.0-or-later. Debian components

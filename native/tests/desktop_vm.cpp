@@ -555,6 +555,24 @@ int main(int argc, char **argv) {
                 std::cout<<"LINUX APPLICATIONS PASS "<<arch<<": real GTK application center, installed desktop entry, Mousepad and Firefox JavaScript canvas\n";
                 vm.page_key("f5",4);
                 vm.command("linux send pkill -TERM firefox-esr; pkill -TERM mousepad; mnos-gui hide; echo MNOS_GUI_CLOSED","\r\nMNOS_GUI_CLOSED\r\n");
+                // Installed files are not proof that programs execute on the
+                // original RV64 interpreter. Exercise real offline workloads.
+                std::cout<<"LINUX TOOLKIT started "<<arch<<std::endl;
+                vm.command("linux send mnos-tools check > /root/toolkit-check && echo MNOS_TOOLKIT_INVENTORY_PASS","\r\nMNOS_TOOLKIT_INVENTORY_PASS\r\n",600);
+                vm.command("linux send printf '%s\\n' '#include <cstdio>' 'int main(){volatile int n=7;std::printf(\"MNOS_CPP_RESULT=%d\\n\",n*6);return 0;}' > /root/tool-probe.cpp; echo MNOS_CPP_SOURCE_READY","\r\nMNOS_CPP_SOURCE_READY\r\n");
+                vm.command("linux send g++ -g -O0 /root/tool-probe.cpp -o /root/tool-probe && /root/tool-probe","\r\nMNOS_CPP_RESULT=42\r\n",1800);
+                vm.command("linux send DEBUGINFOD_URLS= gdb -nx -nh -batch -ex 'set debuginfod enabled off' -ex 'break main' -ex run -ex continue /root/tool-probe > /root/gdb-check 2>&1 && echo MNOS_GDB_EXIT_PASS","\r\nMNOS_GDB_EXIT_PASS\r\n",1800);
+                vm.command("linux send grep -q 'Breakpoint 1,' /root/gdb-check && grep -q MNOS_CPP_RESULT=42 /root/gdb-check && echo MNOS_GDB_PASS","\r\nMNOS_GDB_PASS\r\n");
+                vm.command("linux send strace -o /root/trace-check /root/tool-probe && grep -q 'write(1,' /root/trace-check && echo MNOS_STRACE_PASS","\r\nMNOS_STRACE_PASS\r\n",600);
+                vm.command("linux send socat TCP4-LISTEN:18080,bind=127.0.0.1,reuseaddr,fork EXEC:/bin/cat > /root/socat-check 2>&1 & echo $! > /root/socat.pid; echo MNOS_LOOPBACK_START","\r\nMNOS_LOOPBACK_START\r\n");
+                vm.command("linux send for i in $(seq 1 60); do ss -lnt | grep -q '127.0.0.1:18080' && { echo MNOS_LOOPBACK_READY; break; }; sleep 1; done","\r\nMNOS_LOOPBACK_READY\r\n",180);
+                vm.command("linux send nmap -sT -Pn -n --host-timeout 120s -p 18080 127.0.0.1 > /root/nmap-check && grep -Eq '^18080/tcp +open' /root/nmap-check && echo MNOS_NMAP_PASS","\r\nMNOS_NMAP_PASS\r\n",300);
+                vm.command("linux send kill $(cat /root/socat.pid); mnos-gui show network && mnos-gui open mnos-tool-nmap.desktop && wait_gui 'mnOS tools - Nmap'","\r\nMNOS_WINDOW_PASS\r\n",1800);
+                vm.command("linux resume","UI: page 7");
+                vm.screenshot(build/(arch+"-linux-guest-toolkit.ppm"));
+                vm.page_key("f5",4);
+                vm.command("linux send DISPLAY=:0 xdotool search --name '^mnOS tools - Nmap$' windowclose; mnos-gui hide; echo MNOS_TOOLS_CLOSED","\r\nMNOS_TOOLS_CLOSED\r\n");
+                std::cout<<"LINUX TOOLKIT PASS "<<arch<<": installed tools, compiled C++, GDB breakpoint, strace, loopback Nmap and graphical tool help"<<std::endl;
                 // Check the bundled offline GUI before the network-dependent
                 // package test. Full Debian index parsing takes billions of
                 // interpreted instructions under an outer QEMU TCG instance.

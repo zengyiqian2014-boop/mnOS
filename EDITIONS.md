@@ -26,6 +26,13 @@ Use `apt update`, `apt install PACKAGE` and `apt list --installed` inside Linux.
 launches one; `mnos-gui run PROGRAM [ARG...]` handles programs without an entry.
 The current source bundles Firefox ESR, Thunar and Mousepad; each release must
 pass its native-window tests before those binaries are published.
+The next native build adds 32 offline tool entries in five categories, including
+Nmap, Tcpdump, GDB, Strace, Binutils, OpenSSL, GCC/G++, CMake and Git.
+`mnos-gui show network` selects a category; tool icons open the real tool's help
+in Xterm. `mnos-tools list`, `packages`, `check` and `help TOOL` describe the
+bundled inventory. Builds verify C++ execution, GDB, Strace, loopback Nmap and a
+help window on both native hosts before publication. Existing ISOs keep their
+published package inventories; these additions require the new release.
 Use a graphical Xterm for full-screen programs such as nano. The host serial
 console is line-oriented. `help` is English and `help -cn` is Chinese.
 

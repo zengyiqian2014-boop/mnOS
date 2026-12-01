@@ -36,16 +36,18 @@ static bool run(std::vector<std::string> args,bool success=true) {
     const bool ok=WIFEXITED(status)&&WEXITSTATUS(status)==0;
     check(ok==success,("client request failed: "+read(base+"/error")).c_str());return ok;
 }
-static bool mapped(Display *display,Window parent,const std::string &name) {
+static bool mapped(Display *display,Window parent,const std::string &name,Window *matched=nullptr) {
     Window root,up,*children=nullptr;unsigned count=0;
     if(!XQueryTree(display,parent,&root,&up,&children,&count))return false;
     bool found=false;
     for(unsigned i=0;i<count&&!found;i++) {
         char *title=nullptr;XWindowAttributes attr{};
         if(XFetchName(display,children[i],&title)&&title&&name==title&&
-           XGetWindowAttributes(display,children[i],&attr)&&attr.map_state==IsViewable)found=true;
+           XGetWindowAttributes(display,children[i],&attr)&&attr.map_state==IsViewable) {
+            found=true;if(matched)*matched=children[i];
+        }
         if(title)XFree(title);
-        if(!found)found=mapped(display,children[i],name);
+        if(!found)found=mapped(display,children[i],name,matched);
     }
     if(children)XFree(children);
     return found;
@@ -79,8 +81,16 @@ int main(int argc,char **argv) {
         }
         check(read(base+"/reply").find("mnos-test.desktop")!=std::string::npos,"discover installed desktop entry");
         check(read(base+"/reply").find("mnos-hidden.desktop")==std::string::npos,"exclude hidden desktop entry");
+        run({"list","crypto"});
+        check(read(base+"/reply").find("mnos-tool-sha256sum.desktop")!=std::string::npos,"generated crypto entry is discoverable");
+        check(read(base+"/reply").find("mnos-test.desktop")==std::string::npos,"category excludes other apps");
+        run({"list","applications"});
+        check(read(base+"/reply").find("mnos-test.desktop")!=std::string::npos,"ordinary applications category");
+        check(read(base+"/reply").find("mnos-tool-sha256sum.desktop")==std::string::npos,"ordinary apps exclude categorized tools");
+        run({"list","not-a-category"},false);run({"show","not-a-category"},false);
         auto *display=XOpenDisplay(nullptr);check(display,"X11 display");
-        run({"show"});wait_window(display,"mnOS Linux applications",true);
+        run({"show","crypto"});wait_window(display,"mnOS Linux applications",true);
+        run({"open","mnos-tool-sha256sum.desktop"});wait_window(display,"mnOS tools - SHA-256",true);
         run({"hide"});wait_window(display,"mnOS Linux applications",false);
         run({"open","mnos-test.desktop"});wait_window(display,"mnOS test application",true);
         check(read(base+"/opened")=="from-desktop","desktop Exec launches real application");
@@ -100,7 +110,10 @@ int main(int argc,char **argv) {
         const auto start=std::chrono::steady_clock::now();run({"status"});
         check(std::chrono::steady_clock::now()-start<std::chrono::seconds(2),"idle client blocked desktop");close(idle);
         chmod(getenv("MNOS_GUI_DIRECTORY"),0777);run({"status"},false);chmod(getenv("MNOS_GUI_DIRECTORY"),0700);
-        run({"show"});wait_window(display,"mnOS Linux applications",true);XCloseDisplay(display);
+        run({"show"});wait_window(display,"mnOS Linux applications",true);
+        Window tool_window=0;
+        if(mapped(display,DefaultRootWindow(display),"mnOS tools - SHA-256",&tool_window))XKillClient(display,tool_window);
+        XCloseDisplay(display);
         for(const char *name:{"opened.pid","arguments.pid"}) {
             std::ifstream pidfile(base+"/"+name);int pid=0;pidfile>>pid;if(pid>1)kill(pid,SIGTERM);
         }
@@ -125,7 +138,7 @@ int main(int argc,char **argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if(!done){kill(waiting,SIGKILL);waitpid(waiting,&result,0);}
         check(done==waiting&&WIFEXITED(result)&&WEXITSTATUS(result)!=0&&read(startup+"/error").find("exited during startup")!=std::string::npos,"failed session must not leave a stale startup wait");
-        std::cout<<"PASS Linux GUI: desktop discovery, visible GTK windows, launch, hidden entries, literal argv, nonblocking private IPC\n";
+        std::cout<<"PASS Linux GUI: desktop discovery, tool categories, real tool help terminal, visible GTK windows, launch, hidden entries, literal argv, nonblocking private IPC\n";
         std::cout<<"PASS Linux GUI startup: supervisor exit detected before the startup deadline\n";
         return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

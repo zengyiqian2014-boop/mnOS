@@ -16,12 +16,29 @@
 #include <utility>
 #include <vector>
 #include "mnos-locale.h"
-enum Column {Icon,Name,Description,Id,Search,Columns};
-static GtkWidget *window,*search_entry,*status_label,*tree;
+#include "toolkit.hpp"
+enum Column {Icon,Name,Description,Id,Search,Category,Columns};
+static GtkWidget *window,*search_entry,*status_label,*tree,*category_combo;
 static GtkListStore *rows;
 static GtkTreeModel *filtered;
-static std::string search_text;
+static std::string search_text,selected_category="all";
 static std::vector<GAppInfo *> applications;
+static bool valid_category(const std::string &id) {
+    return id=="all"||id=="applications"||mnos_tools::category(id);
+}
+static std::string app_category(GAppInfo *app) {
+    const char *value=G_IS_DESKTOP_APP_INFO(app)?g_desktop_app_info_get_categories(G_DESKTOP_APP_INFO(app)):nullptr;
+    const std::string entries=";"+std::string(value?value:"");
+    for(const auto &c:mnos_tools::categories)
+        if(entries.find(std::string(";X-mnOS-")+c.id+";")!=std::string::npos)return c.id;
+    return "applications";
+}
+static void update_count() {
+    const auto count=std::to_string(gtk_tree_model_iter_n_children(filtered,nullptr))+" / "+std::to_string(applications.size())+
+        mnos_text(" installed applications and tools"," 个已安装应用与工具");
+    gtk_label_set_text(GTK_LABEL(status_label),count.c_str());
+}
+static void refilter() {gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(filtered));update_count();}
 static std::string fold(const char *text) {
     gchar *lower=g_utf8_casefold(text?text:"",-1);std::string result=lower?lower:"";g_free(lower);return result;
 }
@@ -39,12 +56,12 @@ static void refresh() {
     gtk_list_store_clear(rows);
     for(auto *app:applications) {
         const auto *name=g_app_info_get_display_name(app),*id=g_app_info_get_id(app),*description=g_app_info_get_description(app);
-        const auto key=fold(name)+" "+fold(id)+" "+fold(description);
+        const auto category=app_category(app);
+        const auto key=fold(name)+" "+fold(id)+" "+fold(description)+" "+category;
         GtkTreeIter row;gtk_list_store_append(rows,&row);
-        gtk_list_store_set(rows,&row,Icon,g_app_info_get_icon(app),Name,name,Description,description?description:"",Id,id,Search,key.c_str(),-1);
+        gtk_list_store_set(rows,&row,Icon,g_app_info_get_icon(app),Name,name,Description,description?description:"",Id,id,Search,key.c_str(),Category,category.c_str(),-1);
     }
-    const auto count=std::to_string(applications.size())+mnos_text(" installed applications"," 个已安装应用");
-    gtk_label_set_text(GTK_LABEL(status_label),count.c_str());
+    update_count();
 }
 static void show() {gtk_widget_show_all(window);gtk_window_present(GTK_WINDOW(window));}
 static void message(const std::string &text) {gtk_label_set_text(GTK_LABEL(status_label),text.c_str());}
@@ -86,11 +103,21 @@ static bool spawn(char **args,std::string &error) {
 }
 static std::string dispatch(const std::string &command) {
     if(command=="show"){show();return "OK\nMNOS_GUI_READY\n";}
+    if(command.compare(0,5,"show ")==0) {
+        const auto id=command.substr(5);
+        if(!valid_category(id))return "ERROR Unknown application category.\n";
+        gtk_combo_box_set_active_id(GTK_COMBO_BOX(category_combo),id.c_str());
+        gtk_entry_set_text(GTK_ENTRY(search_entry),"");search_text.clear();refilter();
+        show();return "OK\nMNOS_GUI_READY\n";
+    }
     if(command=="hide"){gtk_widget_hide(window);return "OK\nMNOS_GUI_READY\n";}
     if(command=="status")return "OK\nMNOS_GUI_READY\n";
-    if(command=="list") {
+    if(command=="list"||command.compare(0,5,"list ")==0) {
+        const auto category=command=="list"?"all":command.substr(5);
+        if(!valid_category(category))return "ERROR Unknown application category.\n";
         refresh();std::string reply="OK\n";
-        for(auto *app:applications)reply+=std::string(g_app_info_get_id(app))+"\t"+g_app_info_get_display_name(app)+"\n";
+        for(auto *app:applications)if(category=="all"||category==app_category(app))
+            reply+=std::string(g_app_info_get_id(app))+"\t"+g_app_info_get_display_name(app)+"\n";
         return reply;
     }
     std::string error;
@@ -197,14 +224,23 @@ int main(int argc,char **argv) {
     g_object_set(gtk_settings_get_default(),"gtk-application-prefer-dark-theme",TRUE,nullptr);
     auto *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,12);gtk_container_set_border_width(GTK_CONTAINER(box),18);gtk_container_add(GTK_CONTAINER(window),box);
     auto *bar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);gtk_box_pack_start(GTK_BOX(box),bar,FALSE,FALSE,0);
+    category_combo=gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(category_combo),"all",mnos_text("All","全部"));
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(category_combo),"applications",mnos_text("Applications","应用"));
+    for(const auto &c:mnos_tools::categories)gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(category_combo),c.id,mnos_text(c.en,c.cn));
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(category_combo),"all");
+    gtk_box_pack_start(GTK_BOX(bar),category_combo,FALSE,FALSE,0);
     search_entry=gtk_search_entry_new();gtk_entry_set_placeholder_text(GTK_ENTRY(search_entry),mnos_text("Search installed applications","搜索已安装的应用"));gtk_box_pack_start(GTK_BOX(bar),search_entry,TRUE,TRUE,0);
     auto *install=gtk_button_new_with_label(mnos_text("Install package","安装软件包"));gtk_box_pack_start(GTK_BOX(bar),install,FALSE,FALSE,0);
     auto *reload=gtk_button_new_with_label(mnos_text("Refresh","刷新"));gtk_box_pack_start(GTK_BOX(bar),reload,FALSE,FALSE,0);
     auto *scroll=gtk_scrolled_window_new(nullptr,nullptr);gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);gtk_box_pack_start(GTK_BOX(box),scroll,TRUE,TRUE,0);
-    rows=gtk_list_store_new(Columns,G_TYPE_ICON,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
+    rows=gtk_list_store_new(Columns,G_TYPE_ICON,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
     filtered=gtk_tree_model_filter_new(GTK_TREE_MODEL(rows),nullptr);
     gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filtered),[](GtkTreeModel *model,GtkTreeIter *row,gpointer)->gboolean {
-        gchar *key=nullptr;gtk_tree_model_get(model,row,Search,&key,-1);const bool visible=search_text.empty()||(key&&std::string(key).find(search_text)!=std::string::npos);g_free(key);return visible;
+        gchar *key=nullptr,*category=nullptr;gtk_tree_model_get(model,row,Search,&key,Category,&category,-1);
+        const bool visible=(selected_category=="all"||(category&&selected_category==category))&&
+            (search_text.empty()||(key&&std::string(key).find(search_text)!=std::string::npos));
+        g_free(key);g_free(category);return visible;
     },nullptr,nullptr);
     tree=gtk_tree_view_new_with_model(filtered);gtk_container_add(GTK_CONTAINER(scroll),tree);gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(tree),FALSE);
     auto *icon=gtk_cell_renderer_pixbuf_new();g_object_set(icon,"stock-size",GTK_ICON_SIZE_LARGE_TOOLBAR,"ypad",8,"xpad",8,nullptr);
@@ -215,7 +251,8 @@ int main(int argc,char **argv) {
     auto *details=gtk_tree_view_column_new_with_attributes("",description,"text",Description,nullptr);gtk_tree_view_column_set_expand(details,TRUE);gtk_tree_view_append_column(GTK_TREE_VIEW(tree),details);
     status_label=gtk_label_new("");gtk_label_set_xalign(GTK_LABEL(status_label),0);gtk_label_set_line_wrap(GTK_LABEL(status_label),TRUE);gtk_box_pack_start(GTK_BOX(box),status_label,FALSE,FALSE,0);
     g_signal_connect(window,"delete-event",G_CALLBACK(+[](GtkWidget *widget,GdkEvent *,gpointer)->gboolean{gtk_widget_hide(widget);return TRUE;}),nullptr);
-    g_signal_connect(search_entry,"search-changed",G_CALLBACK(+[](GtkEntry *entry,gpointer){search_text=fold(gtk_entry_get_text(entry));gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(filtered));}),nullptr);
+    g_signal_connect(search_entry,"search-changed",G_CALLBACK(+[](GtkEntry *entry,gpointer){search_text=fold(gtk_entry_get_text(entry));refilter();}),nullptr);
+    g_signal_connect(category_combo,"changed",G_CALLBACK(+[](GtkComboBox *combo,gpointer){const auto *id=gtk_combo_box_get_active_id(combo);selected_category=id?id:"all";refilter();}),nullptr);
     g_signal_connect(tree,"row-activated",G_CALLBACK(activate_row),nullptr);
     g_signal_connect(install,"clicked",G_CALLBACK(install_package),nullptr);
     g_signal_connect(reload,"clicked",G_CALLBACK(+[](GtkButton *,gpointer){refresh();}),nullptr);

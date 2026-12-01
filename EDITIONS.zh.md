@@ -20,6 +20,12 @@
 `mnos-gui list` 发现已安装的桌面应用；`mnos-gui open 桌面ID` 启动应用，
 `mnos-gui run 程序 [参数]` 启动没有桌面条目的程序。当前源码集成 Firefox ESR、
 Thunar 和 Mousepad；发布这些二进制前，必须通过自研宿主内的真实窗口测试。
+下一版新增 32 个离线工具入口，按五类组织，包括 Nmap、Tcpdump、GDB、Strace、
+Binutils、OpenSSL、GCC/G++、CMake 和 Git。`mnos-gui show network` 打开网络
+类别，点图标在 Xterm 中显示工具自己的帮助。`mnos-tools list`、`packages`、
+`check`、`help 工具ID` 查看工具、软件包、安装状态和说明。发布前须在两种原生
+宿主中实际验证 C++、GDB、Strace、本机回环 Nmap 和帮助窗口。已有 ISO 的内容
+以原发布包清单为准，这些新增工具需要下载新版。
 nano 等全屏程序在图形终端 Xterm 中运行。`help` 默认英文，`help -cn` 中文。
 
 安装后的系统把当前用户的软件和文件保存在个人目录下的 8 GiB 稀疏数据文件。

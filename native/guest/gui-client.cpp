@@ -78,13 +78,15 @@ static std::string quoted(const std::string &word) {
 }
 int main(int argc,char **argv) {
     if(argc==1||(argc==2&&!strcmp(argv[1],"--help"))) {
-        std::cout<<"mnos-gui show | desktop | hide | list | open DESKTOP_ID | run PROGRAM [ARG...] | status\n"
+        std::cout<<"mnos-gui show [CATEGORY] | desktop | hide | list [CATEGORY] | open DESKTOP_ID | run PROGRAM [ARG...] | status\n"
+                    "Categories: all, applications, network, reverse, crypto, development, system.\n"
                     "Starts one real X11 session inside Linux; installed desktop entries are discovered automatically.\n"
                     "Use riscv64/all packages in the native mnOS guest. No architecture conversion occurs.\n";return 0;
     }
     std::string request;
     const std::string action=argv[1];
     if((action=="show"||action=="hide"||action=="list"||action=="status")&&argc==2)request=action;
+    else if((action=="show"||action=="list")&&argc==3)request=action+" "+argv[2];
     else if(action=="desktop"&&argc==2)request="hide";
     else if(action=="open"&&argc==3)request="open "+std::string(argv[2]);
     else if(action=="run"&&argc>=3) {
