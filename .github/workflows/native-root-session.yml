@@ -38,13 +38,13 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm
           for accelerator in kvm tcg; do
-            mkdir -p "native/build/root-session-$accelerator"
-            cp native/build/desktop/mnOS-0.4-desktop-installer-amd64.iso "native/build/root-session-$accelerator/"
             options=()
             if [ "$accelerator" = kvm ]; then options+=(--device /dev/kvm); else options+=(-e MNOS_TEST_TCG=1); fi
             docker run --rm --network none "${options[@]}" -e ACCELERATOR="$accelerator" \
               -v "$PWD:/source" -w /source/native mnos-native-builder bash -ec '
                 set -o pipefail
+                mkdir -p "build/root-session-$ACCELERATOR"
+                cp build/desktop/mnOS-0.4-desktop-installer-amd64.iso "build/root-session-$ACCELERATOR/"
                 build/native-root-session "build/root-session-$ACCELERATOR" 2>&1 | tee "build/root-session-$ACCELERATOR/test.log"
                 grep -q "OUTER QEMU amd64 phase 1 accelerator ${ACCELERATOR^^}" "build/root-session-$ACCELERATOR/test.log"
                 grep -q "ROOT SESSION PASS:" "build/root-session-$ACCELERATOR/test.log"'
