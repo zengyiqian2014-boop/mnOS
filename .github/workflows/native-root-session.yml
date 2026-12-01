@@ -1,0 +1,59 @@
+name: Native root session regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-root-session.yml'
+      - '.github/scripts/native-root-session.cpp'
+      - 'native/src/auth.c'
+      - 'native/src/ui.c'
+      - 'native/src/interrupts.c'
+      - 'native/tests/desktop_vm.cpp'
+  pull_request:
+    paths:
+      - '.github/workflows/native-root-session.yml'
+      - '.github/scripts/native-root-session.cpp'
+      - 'native/src/auth.c'
+      - 'native/src/ui.c'
+      - 'native/src/interrupts.c'
+      - 'native/tests/desktop_vm.cpp'
+permissions:
+  contents: read
+jobs:
+  root-session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the original host and focused session test
+        run: |
+          docker build -t mnos-native-builder -f native/Builder.Dockerfile .
+          docker run --rm --network none -v "$PWD:/source" -w /source/native \
+            mnos-native-builder bash -ec '
+              ARCHES=amd64 GUEST=0 sh installer/build.sh
+              c++ -std=c++17 -O2 -Wall -Wextra -Werror ../.github/scripts/native-root-session.cpp -o build/native-root-session'
+      - name: Repeat authenticated transitions under KVM and TCG
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          for accelerator in kvm tcg; do
+            mkdir -p "native/build/root-session-$accelerator"
+            cp native/build/desktop/mnOS-0.4-desktop-installer-amd64.iso "native/build/root-session-$accelerator/"
+            options=()
+            if [ "$accelerator" = kvm ]; then options+=(--device /dev/kvm); else options+=(-e MNOS_TEST_TCG=1); fi
+            docker run --rm --network none "${options[@]}" -e ACCELERATOR="$accelerator" \
+              -v "$PWD:/source" -w /source/native mnos-native-builder bash -ec '
+                set -o pipefail
+                build/native-root-session "build/root-session-$ACCELERATOR" 2>&1 | tee "build/root-session-$ACCELERATOR/test.log"
+                grep -q "OUTER QEMU amd64 phase 1 accelerator ${ACCELERATOR^^}" "build/root-session-$ACCELERATOR/test.log"
+                grep -q "ROOT SESSION PASS:" "build/root-session-$ACCELERATOR/test.log"'
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-root-session-evidence
+          path: |
+            native/build/root-session-*/*.log
+            native/build/root-session-*/*.ppm
+          retention-days: 14
