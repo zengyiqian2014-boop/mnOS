@@ -6,6 +6,14 @@ host executes guest instructions in the installed system. QEMU and libslirp
 are used only by build/test tools. This is software interpretation, not hardware
 virtualization. See [edition boundaries](../../EDITIONS.md).
 
+Host authentication deadlines and displayed uptime use the calibrated hardware
+counter, independently of timer interrupt delivery. A sustained KVM interpreter
+load previously caused delayed PIT interrupts to advance the session clock by
+235 seconds in three real seconds after the load stopped. The focused session
+regression reproduces ten minutes of load and checks uptime while busy, root
+permission transitions afterward, and the absence of clock catch-up. The root
+session still expires after five minutes; this fix does not lengthen its lifetime.
+
 The guest includes APT, glibc, a dynamic linker, Xorg/fbdev, Xterm, twm,
 the C++ mnOS application center, Firefox ESR, Mousepad, Thunar, the C++ toolchain,
 standard file/process/network commands, nano and a categorized offline toolkit.

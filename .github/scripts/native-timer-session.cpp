@@ -38,20 +38,22 @@ int main(int argc,char **argv) {
         {
             VM vm(build,work,"amd64",1);vm.login(true);
             vm.page_key("f5",4);
-            const auto before=uptime(vm);
             vm.command("linux start","LINUX SIMULATION: confirmation requested",30);
             const auto mark=vm.output.size();vm.key("ret");
             vm.wait("MNOS_TIMER_LOAD_READY",mark,60);
             vm.page_key("f5",4);
+            const auto before=uptime(vm);
             const auto start=Clock::now(),deadline=start+std::chrono::seconds(seconds);
             auto report=start;
             while(Clock::now()<deadline) {
                 vm.poll_serial();
                 require(vm.output.find("LINUX GUEST: stopped",mark)==std::string::npos,"Synthetic load stopped unexpectedly");
                 if(Clock::now()-report>=30s) {
-                    std::cout<<"LOAD elapsed seconds "
-                        <<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-start).count()
-                        <<" host uptime delta "<<uptime(vm)-before<<std::endl;
+                    const auto wall=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-start).count());
+                    const auto elapsed=uptime(vm)-before;
+                    std::cout<<"LOAD elapsed seconds "<<wall<<" host uptime delta "<<elapsed<<std::endl;
+                    require(elapsed+5>=wall*9/10 && elapsed<=wall*11/10+5,
+                            "Host elapsed time diverged during interpreter load");
                     report=Clock::now();
                 }
             }

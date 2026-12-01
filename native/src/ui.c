@@ -8,12 +8,23 @@
 #include "commands.h"
 #include "linux_guest.h"
 #include "usb.h"
+#include "usb_platform.h"
 #include "../vendor/qrcodegen/qrcodegen.h"
 #define APP_COUNT 8
 static void focus_app(int);
 static uint32_t canvas[2560 * 1440] __attribute__((aligned(4096)));
 static int width, height, page = -1, cursor_x = 640, cursor_y = 360, old_x = 640, old_y = 360;
 static bool ready, dirty = true, cursor_dirty, left_down, power_dialog;
+static bool clock_started;
+static uint64_t clock_origin_ms, elapsed_ms;
+static uint64_t uptime_seconds(void) {
+    const uint64_t current=usb_millis();
+    // Interrupt counts may lag during interpreter work and then catch up in
+    // a burst. Authentication must follow elapsed hardware-counter time.
+    if(current>=clock_origin_ms && current-clock_origin_ms>elapsed_ms)
+        elapsed_ms=current-clock_origin_ms;
+    return elapsed_ms/1000;
+}
 static char command[256], history[512][240];
 static unsigned command_length, history_count, history_scroll, terminal_rows = 16;
 static unsigned wallpaper;
@@ -321,7 +332,7 @@ static void kernel_command(const char *cmd) {
         add_number("Free physical pages (4 KiB): ", pages_free());
         add_number("Usable physical pages (4 KiB): ", pages_total());
         add_number("Physical address limit (bytes): ", memory_limit());
-    } else if (streq(cmd,"uptime")) add_number("Uptime (seconds): ",ticks/PIT_HZ);
+    } else if (streq(cmd,"uptime")) add_number("Uptime (seconds): ",uptime_seconds());
     else if (streq(cmd,"tasks")) {
         add_number("Task 0 switches: ", tasks[0].switches);
         add_number("Task 1 switches: ", tasks[1].switches);
@@ -444,7 +455,7 @@ static void copy_string(char *out, size_t cap, const char *in) {
 }
 static void announce(const char *s) {
     copy_string(notice, sizeof notice, s);
-    notice_until = ticks + 4 * PIT_HZ;
+    notice_until = uptime_seconds() + 4;
     dirty = true;
     log_write("DESKTOP: ");
     log_write(s);
@@ -1029,7 +1040,7 @@ static void draw(void) {
         }
     text_fit(width - 171, 4, auth_name(), 16, MUTED, 86);
     char uptime[16];
-    uint64_t minutes = ticks / PIT_HZ / 60;
+    uint64_t minutes = uptime_seconds() / 60;
     number(uptime, minutes / 60);
     size_t clock_end = strlen(uptime);
     uptime[clock_end++] = ':';
@@ -1094,6 +1105,10 @@ static void draw(void) {
     dirty = false;
 }
 void ui_init(void) {
+    if(!clock_started) {
+        clock_origin_ms=usb_millis();
+        clock_started=true;
+    }
     if (!boot.fb.pixels)
         return;
     width = (int)boot.fb.width;
@@ -1121,11 +1136,12 @@ void ui_init(void) {
 void ui_tick(void) {
     if (!ready)
         return;
-    if (*notice && ticks >= notice_until) {
+    const uint64_t seconds=uptime_seconds();
+    if (*notice && seconds >= notice_until) {
         notice[0] = 0;
         dirty = true;
     }
-    auth_tick(ticks / PIT_HZ);
+    auth_tick(seconds);
     if(!auth_logged_in()&&camera_active())camera_stop();
     usb_poll();
     static uint64_t last_camera_frame;
