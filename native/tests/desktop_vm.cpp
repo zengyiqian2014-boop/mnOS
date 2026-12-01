@@ -570,7 +570,7 @@ int main(int argc, char **argv) {
                 // definition so the bounded native input queue has drained.
                 vm.command("linux send gui_diag() { DISPLAY=:0 xdotool search --onlyvisible --name . getwindowname %@; ps -eo pid,comm,stat,time; head -5 /proc/meminfo; tail -30 /run/mnos-gui/session.log; }; echo MNOS_DIAG_READY","\r\nMNOS_DIAG_READY\r\n");
                 vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { gui_diag; echo MNOS_TEST_FAILURE_window; }; }; echo MNOS_WAITER_READY","\r\nMNOS_WAITER_READY\r\n");
-                vm.command("linux open applications","UI: page 7");
+                vm.command("linux open applications","LINUX SIMULATION: app sent to guest shell");
                 vm.page_key("f5",4);
                 vm.command("linux send wait_gui 'mnOS Linux applications'","\r\nMNOS_WINDOW_PASS\r\n",1800);
                 vm.command("linux resume","UI: page 7");

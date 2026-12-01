@@ -11,6 +11,9 @@ on:
       - '.github/workflows/native-linux-guest.yml'
 permissions:
   contents: read
+concurrency:
+  group: native-linux-guest-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   native:
     name: native (${{ matrix.arch }})
