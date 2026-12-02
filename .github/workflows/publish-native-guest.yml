@@ -76,6 +76,15 @@ jobs:
               exit 0
             fi
           done
+          # Several completion events may be queued together. A later event
+          # must not fail or overwrite the release published by the first one.
+          if gh release view "$tag" --json isDraft,targetCommitish > /tmp/published-request.json 2>/dev/null; then
+            if jq -e '.isDraft == false' /tmp/published-request.json >/dev/null; then
+              jq -e --arg sha "$sha" '.targetCommitish == $sha' /tmp/published-request.json >/dev/null
+              echo 'This exact source is already public. Keeping the published assets unchanged.'
+              exit 0
+            fi
+          fi
           printf 'SOURCE_RUN=%s\nAUTH_RUN=%s\nSESSION_RUN=%s\nPROCESS_RUN=%s\nTAG=%s\nEXPECTED_SHA=%s\n' "$build_run" "$auth_run" "$session_run" "$process_run" "$tag" "$sha" >> "$GITHUB_ENV"
           printf 'publish=true\n' >> "$GITHUB_OUTPUT"
       - name: Require a successful complete native installation and Linux guest run
@@ -237,7 +246,11 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$TAG" --json isDraft,targetCommitish > /tmp/existing.json 2>/dev/null; then
-            jq -e --arg sha "$SOURCE_SHA" '.isDraft == true and .targetCommitish == $sha' /tmp/existing.json
+            jq -e --arg sha "$SOURCE_SHA" '.targetCommitish == $sha' /tmp/existing.json
+            if jq -e '.isDraft == false' /tmp/existing.json >/dev/null; then
+              echo 'This exact source is already public. Keeping the published assets unchanged.'
+              exit 0
+            fi
           else
             gh release create "$TAG" --target "$SOURCE_SHA" --draft --prerelease --title "mnOS Native Edition ${TAG#v}" --notes-file /tmp/native-notes.md
           fi
