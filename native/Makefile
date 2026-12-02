@@ -50,6 +50,15 @@ build/user/%.elf: user/example.c user/api.h include/file_api.h user/app-x86.ld
 	$(LD) -nostdlib -z max-page-size=0x1000 -T user/app-x86.ld -o $@ build/user/$*.o
 .PHONY: user-programs
 user-programs: $(addprefix build/user/,$(addsuffix .elf,hello spin fault badptr isolate fpstate simdstate tlsstate filetest))
+user-programs: $(addprefix build/user/,$(addsuffix .elf,large largefaultro largenx cpphello))
+build/user/cpphello.elf: user/hello.cpp user/api.h include/file_api.h user/app-x86.ld
+	mkdir -p build/user
+	$(CXX) $(filter-out -std=c11,$(CFLAGS)) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -mcmodel=large -c user/hello.cpp -o build/user/cpphello.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -T user/app-x86.ld -o $@ build/user/cpphello.o
+$(addprefix build/user/,$(addsuffix .elf,large largefaultro largenx)): build/user/%.elf: user/large.c user/api.h include/file_api.h user/large-x86.ld
+	mkdir -p build/user
+	$(CC) $(filter-out -g,$(CFLAGS)) -mcmodel=large -DPROGRAM_$* -c user/large.c -o build/user/$*.o
+	$(LD) -nostdlib -z max-page-size=0x1000 -T user/large-x86.ld -o $@ build/user/$*.o
 
 .PHONY: all host-tools host-tests
 all: build/mnos.elf
@@ -104,7 +113,7 @@ host-tests: uvc-tests
 build/mnos.elf: $(OBJECTS) linker.ld build/guest-config
 	$(LD) -nostdlib -z max-page-size=0x1000 -T linker.ld -o $@ $(OBJECTS)
 
-build/%.o: %.c build/flavor-config include/kernel.h include/boot_layout.h include/phys.h include/mnfs.h include/block.h include/auth.h include/factor.h include/clock.h include/exec.h include/process.h include/file_api.h include/usercopy.h include/font.h include/icons.h include/commands.h include/guest.h include/guest_float.h include/guest_devices.h include/net.h include/guest_memory.h include/linux_guest.h include/uvc.h include/usb.h include/usb_platform.h
+build/%.o: %.c build/flavor-config include/kernel.h include/boot_layout.h include/phys.h include/mnfs.h include/block.h include/auth.h include/factor.h include/clock.h include/exec.h include/process.h include/file_api.h include/usercopy.h include/user_mapping.h include/font.h include/icons.h include/commands.h include/guest.h include/guest_float.h include/guest_devices.h include/net.h include/guest_memory.h include/linux_guest.h include/uvc.h include/usb.h include/usb_platform.h
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

@@ -1,5 +1,9 @@
 # mnOS Desktop 0.4
 
+这是 **0.4 历史版本**的安装说明，以下容量、功能和限制只对应该版本。
+目前的 0.11 Full 离线 ISO 已包含可选 Linux 图形应用环境和工具集；请使用
+[0.11 安装与使用说明](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/EDITIONS.zh.md)。
+
 这是使用 mnOS 自研内核的图形系统安装版。AMD64、ARM64 各一份 ISO；安装器、
 引导加载、桌面、窗口管理、编辑器、终端及账号服务均由 `native/` 中的 C／汇编实现。
 启动后直接运行原生桌面。此镜像不包含 Linux、Xfce 或 Python 运行时。

@@ -27,7 +27,11 @@ static inline int64_t native_file(unsigned op, const char *path, void *buffer,
     struct native_file_request request = {op, (uintptr_t)path, (uintptr_t)buffer, length, offset};
     return native_call(NATIVE_FILE_CALL, (uintptr_t)&request, sizeof request);
 }
+#ifdef __cplusplus
+[[noreturn]] static inline void native_exit(unsigned status) {
+#else
 static inline _Noreturn void native_exit(unsigned status) {
+#endif
     native_call(3, status, 0);
     for (;;) {}
 }

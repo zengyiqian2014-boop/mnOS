@@ -26,6 +26,7 @@ static uint32_t owner=UINT32_MAX;
 static unsigned requested_app, prompt_match;
 static uint64_t host_tick;
 static const char *queued_command;
+static char desktop_id[128], desktop_command[256];
 #define GUI_COMMAND(command) "(" command " > /tmp/mnos-gui.log 2>&1 || tail -n 8 /tmp/mnos-gui.log) &"
 static const struct { const char *id, *name, *command; bool graphical; } apps[] = {
     {"terminal", "Linux 终端", NULL, false},
@@ -41,6 +42,28 @@ static const struct { const char *id, *name, *command; bool graphical; } apps[] 
     {"editor", "Linux 图形编辑器", GUI_COMMAND("mnos-gui open org.xfce.mousepad.desktop"), true}
 };
 #undef GUI_COMMAND
+static bool installed_desktop_id(const char *id) {
+    size_t n=strlen(id);
+    if(n<=8||n>=sizeof desktop_id||strcmp(id+n-8,".desktop"))return false;
+    /* Desktop IDs, not file paths or shell programs. Only this literal
+     * allowlist reaches the guest shell; quotes and expansions are rejected. */
+    for(size_t i=0;i<n;i++) {
+        unsigned char c=(unsigned char)id[i];
+        bool alnum=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9');
+        if(!alnum&&(i==0||(c!='.'&&c!='-'&&c!='_')))return false;
+    }
+    return true;
+}
+static void select_desktop(const char *id) {
+    static const char prefix[]="(mnos-gui open '", suffix[]="' > /tmp/mnos-gui.log 2>&1 || tail -n 8 /tmp/mnos-gui.log) &";
+    _Static_assert(sizeof prefix+sizeof desktop_id+sizeof suffix<sizeof desktop_command,
+                   "A validated desktop request must fit the guest input ring");
+    size_t n=strlen(id), offset=sizeof prefix-1;
+    memcpy(desktop_id,id,n+1);
+    memcpy(desktop_command,prefix,offset);
+    memcpy(desktop_command+offset,id,n);offset+=n;
+    memcpy(desktop_command+offset,suffix,sizeof suffix);
+}
 static bool disk_read(void *context,uint64_t offset,void *out,size_t n) {
     (void)context;size_t got=0;uint64_t before=usb_millis();
     bool ok=!mnfs_read(storage.volume,storage.path,offset,out,n,&got)&&got==n;
@@ -180,6 +203,7 @@ void linux_guest_key(unsigned char c) {
 void linux_guest_clear(void) {
     running=paused=confirming=shell_ready=false;key_read=key_write=prompt_match=0;
     queued_command=NULL;requested_app=0;owner=UINT32_MAX;
+    memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
     memset(keys,0,sizeof keys);memset(screen,0,sizeof screen);line_count=1;column=used=escape=utf_count=utf_need=0;
     /* Return every private page to the host after wiping it, including the
      * sparse page tables. Stopping a guest no longer retains a 64 MiB buffer. */
@@ -196,7 +220,7 @@ static bool session(void) {
 }
 bool linux_guest_enabled(void){session();return running;}
 bool linux_guest_prompting(void){session();return confirming;}
-const char *linux_guest_requested_app(void){return apps[requested_app].name;}
+const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps)?apps[requested_app].name:desktop_id;}
 static bool start(void (*out)(const char *)) {
     size_t image_size=(size_t)(linux_image_end-linux_image_start);
     size_t dtb_size=(size_t)(linux_dtb_end-linux_dtb_start);
@@ -233,33 +257,42 @@ static bool start(void (*out)(const char *)) {
     log_write("LINUX GUEST: start / original mnOS host / " MNOS_ARCH "\n");return true;
 }
 static void queue_app(unsigned app,void (*out)(const char *)) {
-    graphical=apps[app].graphical;
-    queued_command=apps[app].command;
+    graphical=app<ARRAY_SIZE(apps)?apps[app].graphical:true;
+    queued_command=app<ARRAY_SIZE(apps)?apps[app].command:desktop_command;
     if(queued_command)out("Linux app queued; waiting for the guest shell.");
 }
 bool linux_guest_open(const char *app,void (*out)(const char *)) {
     if(!session()){out("Sign in to manage your Linux guest.");return false;}
     unsigned i=0;while(i<ARRAY_SIZE(apps)&&strcmp(app,apps[i].id))i++;
-    if(i==ARRAY_SIZE(apps)){out("Unknown Linux app. Use linux apps.");return false;}
+    if(i==ARRAY_SIZE(apps)&&!installed_desktop_id(app)) {
+        out("Use linux apps for shortcuts, or linux open DESKTOP_ID.desktop for an installed app.");
+        out("Desktop IDs use ASCII letters/digits, dot, dash or underscore, up to 127 bytes; no paths or shell syntax.");return false;
+    }
     if(confirming){out("Confirm or cancel the current Linux simulation request first.");return false;}
     if(running) {
         if(queued_command){out("A Linux app is already queued. Finish the current command or stop the guest.");return false;}
+        if(i==ARRAY_SIZE(apps))select_desktop(app);
         paused=false;state="Running / Linux in original RV64 interpreter";
         queue_app(i,out);return true;
     }
+    if(i==ARRAY_SIZE(apps))select_desktop(app);
     owner=auth_uid();requested_app=i;confirming=true;
     state="Disabled / awaiting your confirmation";
     out("是否开启 Linux 模拟？ / Enable Linux simulation?");
-    out(apps[i].name);out("Enter: enable and open / Esc: cancel. Settings can turn it off anytime.");
+    out(linux_guest_requested_app());out("Enter: enable and open / Esc: cancel. Settings can turn it off anytime.");
     log_write("LINUX SIMULATION: confirmation requested\n");return true;
 }
 bool linux_guest_confirm(bool enable,void (*out)(const char *)) {
     if(!session()||!confirming)return false;
-    unsigned app=requested_app;confirming=false;
+    unsigned app=requested_app;char selected[sizeof desktop_id];
+    if(app==ARRAY_SIZE(apps))memcpy(selected,desktop_id,sizeof selected);
+    confirming=false;
     if(!enable){state="Disabled / Linux simulation request cancelled";requested_app=0;
+        memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
         out(state);log_write("LINUX SIMULATION: cancelled\n");return false;}
     state="Disabled / Linux simulation has not started";
     if(!start(out))return false;
+    if(app==ARRAY_SIZE(apps))select_desktop(selected);
     queue_app(app,out);return true;
 }
 bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
@@ -287,7 +320,8 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
         if(*q||value<128||value>524288)out("Usage: linux memory auto | linux memory MIB (128..524288, subject to free host RAM)");
         else {requested_mib=value;memory_owner=auth_uid();out("Guest RAM limit set. Opening the guest still requires confirmation.");}
     }
-    else if(!strcmp(p,"apps")){for(unsigned i=0;i<ARRAY_SIZE(apps);i++){out(apps[i].id);out(apps[i].name);}}
+    else if(!strcmp(p,"apps")){for(unsigned i=0;i<ARRAY_SIZE(apps);i++){out(apps[i].id);out(apps[i].name);}
+        out("More installed apps: linux open DESKTOP_ID.desktop. Find IDs inside Linux with mnos-gui list.");}
     else if(!strncmp(p,"open ",5)){linux_guest_open(p+5,out);}
     else if(!strcmp(p,"start")||!strcmp(p,"enable")){linux_guest_open("terminal",out);}
     else if(!strcmp(p,"restart")){if(running)start(out);else linux_guest_open("terminal",out);}

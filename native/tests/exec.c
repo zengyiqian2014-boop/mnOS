@@ -27,11 +27,63 @@ static void reject(uint16_t machine,uint64_t base,size_t size) {
     for (unsigned i=0;i<4096;i++) { assert(code[i]==0xaa); assert(data[i]==0xbb); }
     memcpy(image,original,sizeof image);
 }
+static void plan_reject(uint16_t machine, uint64_t base) {
+    struct elf_plan plan, before;
+    memset(&plan, 0xa5, sizeof plan); before = plan;
+    assert(elf_plan_static(image, sizeof image, machine, base, &plan) < 0);
+    assert(!memcmp(&plan, &before, sizeof plan));
+    memcpy(image, original, sizeof image);
+}
+static void plans(uint16_t machine, uint64_t base) {
+    struct elf_plan plan;
+    assert(!elf_plan_static(image, sizeof image, machine, base, &plan));
+    assert(plan.pages == 2 && plan.count == 2 && plan.entry == base + 8);
+    /* Larger static images can retain initialized bytes with sparse BSS. */
+    put(80, base + 16 * 4096, 8); put(24, base + 16 * 4096 + 8, 8);
+    put(104, 3 * 4096, 8); put(136, base + 32 * 4096, 8); put(160, 9 * 4096, 8);
+    assert(!elf_plan_static(image, sizeof image, machine, base, &plan));
+    assert(plan.pages == 12 && plan.count == 2);
+    assert(plan.segments[0].file_size == 16 && plan.segments[0].memory_size == 12288);
+    assert(plan.segments[1].flags == 6 && plan.segments[1].memory_size == 36864);
+    memcpy(image, original, sizeof image);
+    put(104, 4097, 8); plan_reject(machine, base); /* RX/RW share a page. */
+    put(136, base + 4095, 8); plan_reject(machine, base);
+    for (unsigned page = 2; page <= 5; ++page) {
+        put(136, base + page * 4096, 8); plan_reject(machine, base);
+    }
+    put(68, 7, 4); plan_reject(machine, base);
+    put(124, 7, 4); plan_reject(machine, base);
+    put(68, 4, 4); plan_reject(machine, base); /* Read-only entry cannot execute. */
+    put(124, 4, 4);
+    assert(!elf_plan_static(image, sizeof image, machine, base, &plan));
+    assert(plan.segments[1].flags == 4);
+    memcpy(image, original, sizeof image);
+    put(136, base + 8 * 4096, 8); put(160, 126 * 4096, 8);
+    assert(!elf_plan_static(image, sizeof image, machine, base, &plan));
+    assert(plan.pages == ELF_IMAGE_PAGE_LIMIT);
+    put(160, 127 * 4096, 8); plan_reject(machine, base);
+    put(136, base + ELF_USER_WINDOW - 1, 8); plan_reject(machine, base);
+    put(136, UINT64_MAX - 1, 8); plan_reject(machine, base);
+    put(80, base - 1, 8); plan_reject(machine, base);
+    put(24, base + 16, 8); plan_reject(machine, base); /* BSS entry. */
+    put(64, 3, 4); plan_reject(machine, base);
+    put(64, 2, 4); plan_reject(machine, base);
+    put(16, 3, 2); plan_reject(machine, base);
+    put(72, UINT64_MAX, 8); plan_reject(machine, base);
+    put(112, 3, 8); plan_reject(machine, base);
+    put(112, 4096, 8); plan_reject(machine, base);
+    if (machine == 183) { put(24, base + 1, 8); plan_reject(machine, base); }
+    for (size_t n = 0; n < 176; ++n)
+        assert(elf_plan_static(image, n, machine, base, &plan) < 0);
+    assert(elf_plan_static(image, sizeof image, machine, base + 4096, &plan) < 0);
+    assert(elf_plan_static(image, sizeof image, machine, UINT64_MAX - 4095, &plan) < 0);
+}
 int main(void) {
     for (unsigned a=0;a<2;a++) {
         uint16_t machine=a?183:62;
         uint64_t base=a?0x700000000000ULL:0x100000000ULL;
         fixture(machine,base);
+        plans(machine,base);
         assert(!elf_load(image,sizeof image,machine,base,code,data,&entry));
         assert(entry==base+8 && code[0]==0x90 && data[0]==0x42);
         for (unsigned i=16;i<4096;i++) { assert(!code[i]); assert(!data[i]); }
@@ -65,7 +117,9 @@ int main(void) {
             rng=rng*1664525+1013904223;
             image[pos]^=(unsigned char)(rng>>24);
             elf_load(image,sizeof image,machine,base,code,data,&entry);
+            struct elf_plan plan;
+            elf_plan_static(image,sizeof image,machine,base,&plan);
         }
     }
-    puts("PASS: ELF64 x86/ARM validation, BSS, failure atomicity, malformed-input sweep");
+    puts("PASS: ELF64 x86/ARM validation, multi-page static plans, page permissions/guards, BSS, failure atomicity, malformed-input sweep");
 }

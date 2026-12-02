@@ -18,8 +18,10 @@ jobs:
         run: docker build -t mnos-native-builder -f native/Builder.Dockerfile .
       - name: Test native x86 and ARM process lifecycle
         run: |
+          set -euo pipefail
+          mkdir -p native/build
           docker run --rm --network none -v "$PWD/native:/native" -w /native \
-            mnos-native-builder bash tests/process_ci.sh
+            mnos-native-builder bash tests/process_ci.sh 2>&1 | tee native/build/process-validation.log
       - name: Preserve test evidence and native diagnostic media
         if: always()
         uses: actions/upload-artifact@v4

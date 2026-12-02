@@ -17,6 +17,10 @@
 控制台。F5 返回宿主。软件解释较慢，首次启动大型软件尤其明显；本次实际
 CI 耗时见 [PERFORMANCE.md](PERFORMANCE.md)。
 
+也可在原生终端直接输入 `linux open org.xfce.mousepad.desktop`。
+在 Linux 中用 `mnos-gui list` 查询其他已安装应用的桌面 ID。此命令启动应用，
+不会自动安装软件，也不会转换不兼容的 CPU 指令或系统调用。
+
 在 Linux 终端中使用：
 
 ```sh
@@ -46,6 +50,10 @@ apt list --installed
 关闭窗口不会停止后台任务；退出登录会停止客体、清除内存，并保留数据盘。
 
 ## 兼容范围
+
+原生 `exec PATH` 支持最大 64 KiB 的静态 mnOS ELF64 文件，映像最多 127 页，
+另有带保护页的栈。RX、只读和 RW 段分别设置权限；此 ABI 尚无动态链接器或
+Linux 系统调用。普通用户可用 `ps`、`kill PID` 管理自己的原生程序。
 
 客体使用单核 RV64GC 软件解释器，支持 X11，没有硬件虚拟化或 3D 加速。
 APT 支持 riscv64/all 软件包，官方 AMD64／ARM64 VS Code DEB 不能在此运行，

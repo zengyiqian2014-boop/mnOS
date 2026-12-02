@@ -60,6 +60,15 @@ build/arm64/user/%.elf: user/example.c user/api.h include/file_api.h user/app-ar
 	$(LLD) -nostdlib -z max-page-size=0x1000 -T user/app-arm64.ld -o $@ build/arm64/user/$*.o
 .PHONY: user-programs
 user-programs: $(addprefix build/arm64/user/,$(addsuffix .elf,hello spin fault badptr isolate fpstate simdstate tlsstate filetest))
+user-programs: $(addprefix build/arm64/user/,$(addsuffix .elf,large largefaultro largenx cpphello))
+build/arm64/user/cpphello.elf: user/hello.cpp user/api.h include/file_api.h user/app-arm64.ld
+	mkdir -p build/arm64/user
+	$(CLANG) --target=aarch64-none-elf $(filter-out -std=gnu11,$(FLAGS)) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c user/hello.cpp -o build/arm64/user/cpphello.o
+	$(LLD) -nostdlib -z max-page-size=0x1000 -T user/app-arm64.ld -o $@ build/arm64/user/cpphello.o
+$(addprefix build/arm64/user/,$(addsuffix .elf,large largefaultro largenx)): build/arm64/user/%.elf: user/large.c user/api.h include/file_api.h user/large-arm64.ld
+	mkdir -p build/arm64/user
+	$(CLANG) --target=aarch64-none-elf $(FLAGS) -DPROGRAM_$* -c user/large.c -o build/arm64/user/$*.o
+	$(LLD) -nostdlib -z max-page-size=0x1000 -T user/large-arm64.ld -o $@ build/arm64/user/$*.o
 build/arm64/elf/%.o: %.c build/arm64/flavor-config
 	mkdir -p $(dir $@)
 	$(CLANG) --target=aarch64-none-elf $(FLAGS) -Iinclude/freestanding -c $< -o $@

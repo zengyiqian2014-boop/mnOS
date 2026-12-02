@@ -18,6 +18,11 @@ struct native_file_request {
     uint64_t operation, path, buffer, length, offset;
 };
 struct native_file_stat { uint64_t size, inode, directory; };
+#ifdef __cplusplus
+static_assert(sizeof(struct native_file_request) == 40, "native file request ABI");
+static_assert(sizeof(struct native_file_stat) == 24, "native file stat ABI");
+#else
 _Static_assert(sizeof(struct native_file_request) == 40, "native file request ABI");
 _Static_assert(sizeof(struct native_file_stat) == 24, "native file stat ABI");
+#endif
 #endif

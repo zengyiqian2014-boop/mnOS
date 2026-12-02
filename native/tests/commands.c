@@ -24,7 +24,9 @@ int main(void) {
     strcpy(line,"linux mem");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"linux memory "));
     strcpy(line,"kernel linux memory a");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"kernel linux memory auto "));
     out[0]=0;command_help("linux",emit);assert(strstr(out,"Off by default")&&strstr(out,"Esc cancels"));
+    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"does not install packages"));
     out[0]=0;command_help("-cn linux",emit);assert(strstr(out,"默认关闭")&&strstr(out,"Esc 取消"));
+    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"不会安装软件"));
     strcpy(line,"help -cn kernel mem");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"help -cn kernel mem"));
     out[0]=0;strcpy(line,"kernel dis");assert(command_complete(line,sizeof line,emit));assert(strstr(out,"display") && strstr(out,"disk"));
     strcpy(line,"write /disk/home/demo/k");assert(!command_complete(line,sizeof line,emit));

@@ -81,6 +81,8 @@ jobs:
           grep -q "NATIVE LINUX GUEST PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "LINUX APPLICATIONS PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "LINUX TOOLKIT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          grep -q "LINUX DESKTOP ID LAUNCH PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          grep -q "LINUX APPLICATION CENTER PAINT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "DESKTOP PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           cp "native/build/desktop/mnOS-0.4-desktop-installer-$ARCH.iso" "candidate/mnOS-native-linux-apps-preview-$ARCH.iso"
           cp native/build/guest/DEBIAN-PACKAGES.tsv "candidate/DEBIAN-PACKAGES-$ARCH.tsv"
@@ -93,7 +95,7 @@ jobs:
             cp EDITIONS.md EDITIONS.zh.md candidate/
             tar -C native/build/guest-source -cf candidate/linux-guest-upstream-sources.tar linux-6.12.114.tar.xz busybox-1.37.0.tar.bz2 musl-1.2.5.tar.gz
             tar -C native/build/debian-sources -cf candidate/debian-corresponding-sources.tar .
-            git archive --format=tar.gz -o candidate/mnos-native-source.tar.gz HEAD native live/src/package.cpp live/src/install-notice.hpp live/src/mnos-locale.h EDITIONS.md EDITIONS.zh.md LICENSE .github/workflows/native-linux-guest.yml
+            git archive --format=tar.gz -o candidate/mnos-native-source.tar.gz HEAD native live/src/package.cpp live/src/install-notice.hpp live/src/mnos-locale.h EDITIONS.md EDITIONS.zh.md LICENSE .github/workflows/native-linux-guest.yml .github/workflows/native-process.yml .github/workflows/native-timer-session.yml .github/scripts/native-timer-session.cpp .github/scripts/native-timer-load.S .github/scripts/build-native-timer-session.sh
           fi
       - uses: actions/upload-artifact@v4
         if: always()

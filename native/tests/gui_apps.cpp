@@ -2,6 +2,7 @@
 // Exercise the actual GTK service and client under Xvfb, including real windows.
 #include <gtk/gtk.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <sys/socket.h>
 #include <sys/file.h>
@@ -60,6 +62,31 @@ static void wait_window(Display *display,const std::string &name,bool visible) {
     }
     check(false,"expected real X11 window visibility");
 }
+static void wait_painted(const char *helper,bool expected) {
+    const auto child=fork();check(child>=0,"paint waiter fork");
+    if(!child){execl(helper,helper,"mnOS Linux applications",expected?"5":"1","--painted",static_cast<char *>(nullptr));_exit(127);}
+    int status=0;check(waitpid(child,&status,0)==child,"paint waiter wait");
+    check(WIFEXITED(status)&&WEXITSTATUS(status)==(expected?0:1),"paint/foreground readiness result");
+}
+static void painted_content(Display *display,Window window) {
+    XWindowAttributes attrs{};check(XGetWindowAttributes(display,window,&attrs),"painted window attributes");
+    XImage *image=XGetImage(display,window,0,0,attrs.width,attrs.height,AllPlanes,ZPixmap);check(image,"painted window pixels");
+    std::set<unsigned long> colors;
+    for(int y=0;y<attrs.height;y+=2)for(int x=0;x<attrs.width;x+=2)colors.insert(XGetPixel(image,x,y));
+    std::ofstream capture(base+"/appcenter-painted.ppm",std::ios::binary);
+    capture<<"P6\n"<<attrs.width<<' '<<attrs.height<<"\n255\n";
+    auto channel=[](unsigned long pixel,unsigned long mask)->unsigned char {
+        if(!mask)return 0;
+        unsigned shift=0;while(!(mask&1)){mask>>=1;shift++;}
+        return static_cast<unsigned char>(((pixel>>shift)&mask)*255/mask);
+    };
+    for(int y=0;y<attrs.height;y++)for(int x=0;x<attrs.width;x++) {
+        const auto pixel=XGetPixel(image,x,y);const unsigned char rgb[]={channel(pixel,image->red_mask),channel(pixel,image->green_mask),channel(pixel,image->blue_mask)};
+        capture.write(reinterpret_cast<const char *>(rgb),3);
+    }
+    check(bool(capture),"save actual GTK paint evidence");
+    XDestroyImage(image);check(colors.size()>16,"GTK content was not drawn after readiness");
+}
 int main(int argc,char **argv) {
     if(argc==4&&!strcmp(argv[1],"--probe")) {
         std::ofstream(argv[2])<<argv[3];std::ofstream(std::string(argv[2])+".pid")<<getpid();
@@ -70,7 +97,7 @@ int main(int argc,char **argv) {
         gtk_main();return 0;
     }
     try {
-        check(argc==3,"Usage: gui-apps-test WORK CLIENT");base=argv[1];client=argv[2];
+        check(argc==4,"Usage: gui-apps-test WORK CLIENT WINDOW_WAITER");base=argv[1];client=argv[2];
         const std::string binary=fs::canonical(argv[0]);
         const auto appdir=std::string(getenv("XDG_DATA_HOME"))+"/applications";fs::create_directories(appdir);
         auto desktop=[&](const char *id,bool hidden){std::ofstream(appdir+"/"+id)<<"[Desktop Entry]\nType=Application\nName=mnOS test application\nExec="<<binary<<" --probe "<<base<<"/opened from-desktop\nIcon=utilities-terminal\nHidden="<<(hidden?"true":"false")<<"\n";};
@@ -90,6 +117,20 @@ int main(int argc,char **argv) {
         run({"list","not-a-category"},false);run({"show","not-a-category"},false);
         auto *display=XOpenDisplay(nullptr);check(display,"X11 display");
         run({"show","crypto"});wait_window(display,"mnOS Linux applications",true);
+        wait_painted(argv[3],true);Window apps_window=None;
+        check(mapped(display,DefaultRootWindow(display),"mnOS Linux applications",&apps_window),"painted appcenter window");
+        painted_content(display,apps_window);
+        // A second show must raise an already-mapped client above a covering
+        // window, not merely reuse its first-frame readiness property.
+        XWindowAttributes attrs{};check(XGetWindowAttributes(display,apps_window,&attrs),"appcenter geometry");
+        int rx=0,ry=0;Window ignored=None;
+        check(XTranslateCoordinates(display,apps_window,DefaultRootWindow(display),0,0,&rx,&ry,&ignored),"appcenter position");
+        XSetWindowAttributes overlay_attrs{};overlay_attrs.override_redirect=True;overlay_attrs.background_pixel=0;
+        Window cover=XCreateWindow(display,DefaultRootWindow(display),rx,ry,attrs.width,attrs.height,0,CopyFromParent,InputOutput,CopyFromParent,
+                                   CWOverrideRedirect|CWBackPixel,&overlay_attrs);
+        XMapRaised(display,cover);XSync(display,False);wait_painted(argv[3],false);
+        run({"show","crypto"});wait_painted(argv[3],true);painted_content(display,apps_window);
+        XDestroyWindow(display,cover);XSync(display,False);
         run({"open","mnos-tool-sha256sum.desktop"});wait_window(display,"mnOS tools - SHA-256",true);
         run({"hide"});wait_window(display,"mnOS Linux applications",false);
         run({"open","mnos-test.desktop"});wait_window(display,"mnOS test application",true);
@@ -140,6 +181,7 @@ int main(int argc,char **argv) {
         check(done==waiting&&WIFEXITED(result)&&WEXITSTATUS(result)!=0&&read(startup+"/error").find("exited during startup")!=std::string::npos,"failed session must not leave a stale startup wait");
         std::cout<<"PASS Linux GUI: desktop discovery, tool categories, real tool help terminal, visible GTK windows, launch, hidden entries, literal argv, nonblocking private IPC\n";
         std::cout<<"PASS Linux GUI startup: supervisor exit detected before the startup deadline\n";
+        std::cout<<"PASS Linux GUI paint: actual GTK pixels, repeated show and foreground raise under twm\n";
         return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

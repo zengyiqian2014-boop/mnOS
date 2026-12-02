@@ -3,6 +3,16 @@
 #include "usercopy.h"
 void *user_buffer(const struct task *t, uint64_t ptr, uint64_t length, bool writable) {
     if (!t || !length || length > PAGE) return NULL;
+    if (t->mappings) {
+        for (unsigned i = 0; i < t->mapping_count; ++i) {
+            const struct user_mapping *m = &t->mappings[i];
+            if ((!writable || (m->flags & 2)) && m->physical &&
+                ptr >= m->address && ptr - m->address < PAGE &&
+                length <= PAGE - (ptr - m->address))
+                return phys_pointer(m->physical + (ptr - m->address));
+        }
+        return NULL;
+    }
     const uint64_t va[] = { USER_BASE, USER_DATA,
 #ifdef __aarch64__
         USER_STACK

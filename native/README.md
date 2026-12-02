@@ -1,14 +1,23 @@
 # mnOS native kernel and desktop
 
-Current development includes the original C RV64GC/Sv39 machine and a real Linux
-guest with APT and an X11 application center: build with `GUEST=1` after
+Native 0.11 includes the original C RV64GC/Sv39 machine and a real Linux
+guest with APT, Firefox ESR and an X11 application center: build with `GUEST=1` after
 `guest/build.sh` and `bash guest/build-debian.sh`. This executes Linux
 inside the native desktop; it does not add a host Linux ABI. See
 [two editions and exact runtime limits](../EDITIONS.md). `system` unifies native
 status queries; `linux` controls the guest. The older release notes below
 describe builds without the guest payload.
 
-[Install the original graphical system](DESKTOP.md) · [Desktop 0.4 release notes](DESKTOP-RELEASE.md)
+[Current installation and application guide](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/EDITIONS.md)
+· [Historical desktop 0.4 installation guide](DESKTOP.md)
+
+The 0.11 offline installers include 433 Debian binary packages and 32 categorized
+tool entries. AMD64 and ARM64 both passed installation, disk boot with the ISO
+removed, APT transactions, real Firefox JavaScript rendering, editor input,
+C++ compilation, GDB breakpoints, Strace and loopback Nmap tests. The corresponding
+package inventory, screenshots and logs are attached to the release. This is
+still a development preview; [measured application startup times](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/PERFORMANCE.md)
+show the substantial cost of software interpretation.
 
 An experimental x86_64 and ARM64 kernel written in freestanding C and assembly.
 The desktop installer uses our original x86 UEFI loader. Legacy BIOS diagnostic
@@ -30,12 +39,14 @@ GPL-3.0-or-later; the font license is in `assets/FONT-LICENSE.txt`.
 - Supervisor/user separation, W^X, NX, null/stack guards, CR0 write protection,
   optional SMEP/SMAP and checked system-call pointers. SWAPGS protects per-CPU
   context when a user process clears its GS selector.
-- Original ELF64 static executable loader shared by x86_64 and ARM64. The build
-  links a separate user ELF and embeds it as immutable input; the kernel validates
-  and loads it before entering ring 3 / EL0. The current ABI allows one 4 KiB RX
-  code segment and one 4 KiB RW/NX data segment, with zero-filled BSS. Invalid
-  architecture, out-of-range segments, overlapping mappings, W+X, dynamic linking
-  and invalid entry points are rejected before destination pages are changed.
+- Original ELF64 static executable loader shared by x86_64 and ARM64. Current
+  source accepts files up to 64 KiB, mapping up to 127 image pages in a private
+  2 MiB window plus one guarded stack page. RX, read-only and RW/NX segments can
+  span multiple separately allocated pages; BSS and page padding start zeroed.
+  Invalid architecture, out-of-range segments, overlapping pages, W+X, dynamic
+  linking, TLS and invalid entry points are rejected before loading. Partial
+  allocation failures release all owned pages. The original small probe ABI
+  remains supported. This expansion is newer than the published 0.11 image.
 - Dynamic native processes on both architectures: independent address spaces,
   timer preemption, round-robin ready queue, sleep deadlines, process ownership,
   per-process statistics and deferred reclamation after switching page tables.
@@ -66,7 +77,7 @@ Its original C implementation uses native MMIO/DMA, not Linux drivers. USB hubs,
 USB HID, hot-add, compressed video and physical-camera validation remain open.
 
 CPU hotplug, task migration, NUMA placement, native network/Wi-Fi/audio,
-AHCI/NVMe, GPU acceleration, arbitrary-size executable mapping and a POSIX/Linux
+AHCI/NVMe, GPU acceleration, unbounded executable mapping and a POSIX/Linux
 ABI are not implemented. `exec PATH` can now run a static native ELF from MNFS,
 with multiple applications on the boot CPU alongside the fixed test workers.
 This is not Linux binary compatibility.
@@ -77,8 +88,10 @@ launch; the native file ABI enforces that owner's current session and home
 permissions. Account administration is not exposed as an application syscall.
 Speculation mitigations and a full
 security audit remain outstanding. No performance advantage over RHEL/Linux or
-security certification is claimed. Firefox, CTF tools and common hardware
-drivers run in the separate Linux entry of the older full installer ISOs.
+security certification is claimed. Native 0.11 runs Debian riscv64 Firefox and
+the bundled tools in its optional software guest. Official AMD64/ARM64 VS Code
+packages, a broader CTF tool set and Linux hardware drivers require the separate
+Linux Edition; a guest driver does not add a native host device driver.
 The [original-system scope and implementation route](SYSTEM.md) records the
 native target, external components and remaining work.
 
@@ -166,7 +179,9 @@ authentication imposes a delay; root sessions expire after five minutes.
 Up to 16 native accounts are currently stored. `/root` is private; `/system`
 credential data is inaccessible through console file commands, including aliases
 and rename destinations. Dot/empty path components are rejected before access
-checks. Ring-3 demonstration tasks have no file/account system-call interface.
+checks. Native applications have a checked file system-call interface tied to
+their launch owner and current authenticated session; they cannot administer
+accounts through that interface.
 
 The credential record resides in the MNFS disk's `/system/accounts.bin`; without
 a disk, accounts are temporary and enrollment repeats next boot. A damaged store
@@ -192,8 +207,10 @@ The reference text is generated from the same registry:
 Malformed volume arguments are rejected before any operation. Power commands
 open a confirmation dialog. `tools` reports the actual executable environment.
 With the bundled guest image, `linux start` executes Linux shell programs in the
-original software interpreter. This does not add Linux syscalls to the host ABI;
-APT, Firefox and VS Code require the separate Linux Edition.
+original software interpreter. `linux open applications` opens its graphical
+application center; APT and the bundled Debian riscv64 Firefox run in that guest.
+This does not add Linux syscalls to the host ABI. Official AMD64/ARM64 VS Code
+packages require the separate Linux Edition.
 
 Other console commands: `uname`, `mem`, `tasks`, `pci`, `test`, `uptime`, `clear`,
 `reboot`, `shutdown`. F1–F7 select pages; `t` opens the console. F7 shows display
@@ -360,15 +377,16 @@ during a boot, so an old PID cannot target a newly allocated process descriptor.
 
 Exit, user faults, `kill`, logout and switching accounts retire applications.
 The scheduler changes address spaces before freeing the private page tables and
-three payload pages; kernel mappings remain shared and owned by the kernel.
+all image and stack pages; kernel mappings remain shared and owned by the kernel.
 Payload and descriptor pages are wiped before release. Malformed ELF and allocation
 failure release partially allocated pages while other applications keep running. Unknown app
 system calls return -38; an application fault terminates that application instead
 of panicking the kernel. Existing boot probes keep their strict panic-on-failure
 behavior. An application does not gain kernel privilege when launched by root.
 
-Each application uses eight 4 KiB pages: descriptor, code, data, stack and four
-private page tables. Admission reserves 64 free physical pages for kernel work.
+Each application uses its mapped image pages plus six 4 KiB pages: descriptor,
+stack and four private page tables. Legacy one-code/one-data-page programs still
+use eight pages. Admission reserves 64 free physical pages for kernel work.
 The process count is bounded by available memory and the signed 64-bit PID space;
 there is no fixed application-slot limit. This reserve is not an OOM recovery
 guarantee for arbitrary future kernel allocations.
@@ -383,10 +401,13 @@ against Linux. All application queues are currently owned by the boot CPU and
 mutated with local IRQs masked; other CPUs continue their independent boot workers.
 
 Current limits: applications are **pinned to the boot CPU**, no command-line
-arguments, at most 64 KiB of ELF file input, one 4 KiB RX segment and one 4 KiB
-RW/NX segment plus one stack page. No dynamic linker, file descriptors, fork, exec
+arguments, at most 64 KiB of ELF file input and 127 image pages with separate
+RX/read-only/RW permissions, plus one guarded stack page. No dynamic linker,
+file descriptors, fork, exec
 replacement, wait API, signals or Linux/POSIX binary compatibility. These are
 native development facilities, not a replacement for the Linux desktop yet.
+The multi-page loader and [freestanding C/C++ examples](user/README.md) are newer
+than the published 0.11 ISO; its single-page application limit remains unchanged.
 Only general-purpose registers are currently saved. FP/SIMD access explicitly
 traps on both architectures (x86 CR0.EM/TS; ARM CPACR_EL1), instead of inheriting
 firmware settings or exposing unsaved extended state. Compile applications with

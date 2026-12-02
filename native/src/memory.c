@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kernel.h"
+#include "user_mapping.h"
 #include "phys.h"
 #include "boot_layout.h"
 #define NX (1ULL << 63)
@@ -296,6 +297,13 @@ uint64_t address_space(uint64_t code, uint64_t data, uint64_t stack) {
     return root;
 }
 uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack) {
+    const struct user_mapping map[] = {
+        {USER_BASE, code, 5}, {USER_DATA, data, 6}, {USER_STACK - PAGE, stack, 6}
+    };
+    return address_space_mapped_try(map, ARRAY_SIZE(map));
+}
+uint64_t address_space_mapped_try(const struct user_mapping *map, unsigned count) {
+    if (!user_mappings_valid(map, count)) return 0;
     uint64_t pages[4];
     for (unsigned i = 0; i < 4; ++i) {
         pages[i] = page_try_alloc();
@@ -307,9 +315,11 @@ uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack) {
     memcpy(table(pdpt), table(kernel_pdpt), 4 * sizeof(uint64_t));
     table(pdpt)[4] = pd | 7;
     table(pd)[0] = pt | 7;
-    table(pt)[0] = code | 5;
-    table(pt)[1] = data | 7 | NX;
-    table(pt)[3] = stack | 7 | NX;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t flags = 5 | ((map[i].flags & 2) ? 2 : 0) |
+                         ((map[i].flags & 1) ? 0 : NX);
+        table(pt)[(map[i].address - USER_BASE) / PAGE] = map[i].physical | flags;
+    }
     return pml4;
 }
 /* Only private user tables are owned. Low kernel and direct-map tables are shared.

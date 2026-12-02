@@ -46,6 +46,23 @@ static void require_guest_frame(const fs::path &path,unsigned x,unsigned y,unsig
     require(green>100,"Linux X11 background was not rendered in the native framebuffer");
     require(dark>5000&&text>150,"Linux application window/text was not rendered inside the guest framebuffer");
 }
+static bool guest_frame_changed(const fs::path &before,const fs::path &after,unsigned x,unsigned y,unsigned width,unsigned height) {
+    std::ifstream old_image(before,std::ios::binary),new_image(after,std::ios::binary);
+    std::string old_magic,new_magic;unsigned ow=0,oh=0,om=0,nw=0,nh=0,nm=0;
+    old_image>>old_magic>>ow>>oh>>om;new_image>>new_magic>>nw>>nh>>nm;
+    require(old_magic=="P6"&&new_magic=="P6"&&ow&&oh&&ow==nw&&oh==nh&&ow<=8192&&oh<=8192&&om==255&&nm==255,
+            "application framebuffer comparison headers");
+    require(x+width<=ow&&y+height<=oh,"application framebuffer rectangle");
+    old_image.get();new_image.get();size_t changed=0;
+    for(size_t i=0;i<(size_t)ow*oh;i++) {
+        unsigned char old_rgb[3],new_rgb[3];old_image.read(reinterpret_cast<char *>(old_rgb),3);new_image.read(reinterpret_cast<char *>(new_rgb),3);
+        require((bool)old_image&&(bool)new_image,"truncated application framebuffer");
+        unsigned px=i%ow,py=i/ow;if(px<x||px>=x+width||py<y||py>=y+height)continue;
+        int delta=0;for(unsigned c=0;c<3;c++)delta+=std::abs(int(new_rgb[c])-int(old_rgb[c]));
+        if(delta>24)changed++;
+    }
+    return changed>(size_t)width*height/20;
+}
 static bool browser_rendered(const fs::path &path,unsigned x,unsigned y,unsigned width,unsigned height) {
     std::ifstream image(path,std::ios::binary);std::string magic;unsigned w=0,h=0,max=0;
     image>>magic>>w>>h>>max;
@@ -572,11 +589,22 @@ int main(int argc, char **argv) {
                 vm.command("linux send wait_gui() { DISPLAY=:0 mnos-window-wait \"$1\" \"${2:-1700}\" && echo MNOS_WINDOW_PASS || { gui_diag; echo MNOS_TEST_FAILURE_window; }; }; echo MNOS_WAITER_READY","\r\nMNOS_WAITER_READY\r\n");
                 vm.command("linux open applications","LINUX SIMULATION: app sent to guest shell");
                 vm.page_key("f5",4);
-                vm.command("linux send wait_gui 'mnOS Linux applications'","\r\nMNOS_WINDOW_PASS\r\n",1800);
+                vm.command("linux send DISPLAY=:0 mnos-window-wait 'mnOS Linux applications' 1700 --painted && echo MNOS_APP_PAINT_PASS || { gui_diag; echo MNOS_TEST_FAILURE_paint; }","\r\nMNOS_APP_PAINT_PASS\r\n",1800);
                 vm.command("linux resume","UI: page 7");
-                vm.screenshot(build/(arch+"-linux-guest-applications.ppm"));
+                const auto apps_frame=build/(arch+"-linux-guest-applications.ppm");
+                const auto apps_deadline=Clock::now()+180s;
+                for(;;) {
+                    vm.screenshot(apps_frame);
+                    if(guest_frame_changed(build/(arch+"-linux-guest-gui.ppm"),apps_frame,sx,sy,dw,dh))break;
+                    require(Clock::now()<apps_deadline,"painted application center did not reach the native framebuffer");
+                    vm.poll_serial();std::this_thread::sleep_for(1s);
+                }
+                std::cout<<"LINUX APPLICATION CENTER PAINT PASS "<<arch<<std::endl;
                 vm.page_key("f5",4);
-                vm.command("linux send mnos-gui open org.xfce.mousepad.desktop && wait_gui Mousepad","\r\nMNOS_WINDOW_PASS\r\n",1800);
+                vm.command("linux open org.xfce.mousepad.desktop","LINUX SIMULATION: app sent to guest shell");
+                vm.page_key("f5",4);
+                vm.command("linux send wait_gui Mousepad","\r\nMNOS_WINDOW_PASS\r\n",1800);
+                std::cout<<"LINUX DESKTOP ID LAUNCH PASS "<<arch<<std::endl;
                 vm.command("linux send printf '%s\\n' '<!doctype html><title>mnOS browser verification</title><h1>Linux GUI on mnOS</h1><canvas id=\"p\" width=\"400\" height=\"140\"></canvas>' > /root/browser.html; echo MNOS_HTML_READY","\r\nMNOS_HTML_READY\r\n");
                 vm.command("linux send printf '%s\\n' '<script>let c=document.getElementById(\"p\").getContext(\"2d\");c.fillStyle=\"#e34397\";c.fillRect(0,0,200,140);c.fillStyle=\"#59d6ea\";c.fillRect(200,0,200,140);</script>' >> /root/browser.html; echo MNOS_JS_READY","\r\nMNOS_JS_READY\r\n");
                 // The prior ARM64/TCG pass needed 13.35 billion instructions

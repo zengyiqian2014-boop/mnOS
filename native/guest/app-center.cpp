@@ -23,6 +23,15 @@ static GtkListStore *rows;
 static GtkTreeModel *filtered;
 static std::string search_text,selected_category="all";
 static std::vector<GAppInfo *> applications;
+static gulong paint_handler;
+static void paint_ready(bool ready) {
+    auto *surface=gtk_widget_get_window(window);
+    if(!surface)return;
+    const gulong value=ready?1:0;
+    gdk_property_change(surface,gdk_atom_intern_static_string("_MNOS_GUI_PAINTED"),
+        gdk_atom_intern_static_string("CARDINAL"),32,GDK_PROP_MODE_REPLACE,
+        reinterpret_cast<const guchar *>(&value),1);
+}
 static bool valid_category(const std::string &id) {
     return id=="all"||id=="applications"||mnos_tools::category(id);
 }
@@ -63,7 +72,28 @@ static void refresh() {
     }
     update_count();
 }
-static void show() {gtk_widget_show_all(window);gtk_window_present(GTK_WINDOW(window));}
+static void show() {
+    gtk_widget_realize(window);
+    paint_ready(false);
+    /* Other X clients must see this reset before the IPC show reply; an old
+     * completed frame is not evidence for a newly requested presentation. */
+    gdk_display_sync(gtk_widget_get_display(window));
+    auto *clock=gtk_widget_get_frame_clock(window);
+    if(paint_handler)g_signal_handler_disconnect(clock,paint_handler);
+    /* Mapping precedes the first GTK draw, substantially so on the software
+     * CPU. Publish readiness only after that draw reaches the X server. */
+    paint_handler=g_signal_connect_after(clock,"after-paint",G_CALLBACK(+[](GdkFrameClock *frame,gpointer){
+        if(!gtk_widget_get_mapped(window))return;
+        auto *surface=gtk_widget_get_window(window);
+        gdk_window_raise(surface);
+        gdk_window_focus(surface,GDK_CURRENT_TIME);
+        paint_ready(true);
+        gdk_display_sync(gdk_window_get_display(surface));
+        g_signal_handler_disconnect(frame,paint_handler);paint_handler=0;
+    }),nullptr);
+    gtk_widget_show_all(window);gtk_window_present(GTK_WINDOW(window));
+    gtk_widget_queue_draw(window);
+}
 static void message(const std::string &text) {gtk_label_set_text(GTK_LABEL(status_label),text.c_str());}
 static void watch_child(GPid pid,const char *name) {
     auto *label=new std::string(name?name:"Application");

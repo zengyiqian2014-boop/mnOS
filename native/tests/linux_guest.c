@@ -98,6 +98,15 @@ static void request(void){
 int main(void){
     off();assert(!allocations&&!boots);
     assert(!linux_guest_open("unknown",out));off();
+    const char *bad_desktops[]={".desktop","-option.desktop","/tmp/app.desktop","../app.desktop",
+        "app desktop.desktop","app.desktop;id.desktop","app'quote.desktop","$(id).desktop",
+        "app`id`.desktop","app\n.desktop","app\r.desktop","app\t.desktop","app\\name.desktop",
+        "app.desktop/","app.DESKTOP","程序.desktop"};
+    for(unsigned i=0;i<ARRAY_SIZE(bad_desktops);i++){
+        assert(!linux_guest_open(bad_desktops[i],out));off();
+    }
+    char too_long[129];memset(too_long,'a',sizeof too_long);memcpy(too_long+120,".desktop",9);
+    assert(!linux_guest_open(too_long,out));off();assert(!allocations&&!boots);
     signed_in=false;assert(!linux_guest_open("terminal",out));off();signed_in=true;
     assert(linux_guest_command("linux resume",out));
     assert(linux_guest_prompting());pump_guest();assert(!allocations&&!boots);
@@ -135,6 +144,12 @@ int main(void){
     len=received_len;
     assert(linux_guest_open("applications",out)&&linux_guest_graphical());pump_guest();
     assert(!strcmp(received+len,"(mnos-gui show > /tmp/mnos-gui.log 2>&1 || tail -n 8 /tmp/mnos-gui.log) &\n"));
+    len=received_len;
+    assert(linux_guest_open("org.xfce.mousepad.desktop",out)&&linux_guest_graphical());
+    /* Neither a second launch nor invalid shell text may replace a queued ID. */
+    assert(!linux_guest_open("org.gnome.Calculator.desktop",out));
+    assert(!linux_guest_open("app.desktop;id.desktop",out));pump_guest();
+    assert(!strcmp(received+len,"(mnos-gui open 'org.xfce.mousepad.desktop' > /tmp/mnos-gui.log 2>&1 || tail -n 8 /tmp/mnos-gui.log) &\n"));
     assert(linux_guest_open("terminal",out)&&!linux_guest_graphical());pump_guest();
     linux_guest_command("linux pause",out);before=runs;pump_guest();
     assert(runs==before&&linux_guest_enabled());
@@ -167,6 +182,25 @@ int main(void){
     request();before=boots;pump_guest();assert(boots==before);
     assert(linux_guest_confirm(true,out));pump_guest();linux_guest_clear();off();wiped();
 
+    /* Newly installed GUI entries use the same consent and session boundary
+     * as built-in aliases. Starting clears guest state, not the selected ID. */
+    before=boots;assert(linux_guest_open("org.gnome.Calculator.desktop",out));
+    assert(!strcmp(linux_guest_requested_app(),"org.gnome.Calculator.desktop"));
+    assert(!linux_guest_open("firefox-esr.desktop",out));pump_guest();assert(boots==before);
+    assert(!linux_guest_confirm(false,out));off();assert(!linux_guest_confirm(true,out));
+    assert(linux_guest_open("org.gnome.Calculator.desktop",out));uid++;
+    assert(!linux_guest_confirm(true,out));off();assert(boots==before);
+    char longest[128];memset(longest,'a',sizeof longest);memcpy(longest+119,".desktop",9);
+    assert(linux_guest_open(longest,out));assert(!strcmp(linux_guest_requested_app(),longest));
+    assert(linux_guest_confirm(true,out)&&linux_guest_graphical());pump_guest();
+    assert(strstr(received,longest)&&strstr(received,"mnos-gui open '")&&received[received_len-1]=='\n');
+    linux_guest_clear();off();wiped();
+    assert(linux_guest_open("org.xfce.mousepad.desktop",out));copy_failure=true;
+    assert(!linux_guest_confirm(true,out));off();wiped();copy_failure=false;
+    /* A cancelled or failed custom request cannot leak into the next alias. */
+    assert(linux_guest_open("files",out));assert(linux_guest_confirm(true,out));pump_guest();
+    assert(!strcmp(received,"ls -la /\n"));linux_guest_clear();off();wiped();
+
     linux_guest_command("linux memory 512",out);request();assert(!linux_guest_confirm(true,out));off();wiped();
     linux_guest_command("linux memory 128",out);request();assert(linux_guest_confirm(true,out));linux_guest_clear();wiped();
     linux_guest_command("linux memory 18446744073709551615",out);request();assert(linux_guest_confirm(true,out));linux_guest_clear();wiped();
@@ -176,5 +210,5 @@ int main(void){
     before=live_pages;linux_guest_tick();off();wiped();
     assert(available==(32u*1024u*1024u)/PAGE+before);
     assert(strstr(linux_guest_status(),"memory exhausted"));available=saved+before;
-    puts("Linux simulation consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
+    puts("Linux simulation desktop-ID launch, consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
 }

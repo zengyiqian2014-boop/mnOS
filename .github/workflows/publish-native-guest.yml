@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['.github/native-release-request.json']
   workflow_run:
-    workflows: [Native GUI with real Linux guest, Authentication and enrollment, Native session after sustained interpreter load]
+    workflows: [Native GUI with real Linux guest, Authentication and enrollment, Native session after sustained interpreter load, Native process lifecycle]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -15,12 +15,15 @@ on:
       release_tag:
         description: Native edition preview tag matching the built filenames
         required: true
-        default: v0.11-native-preview.1
+        default: v0.12-native-preview.1
       authentication_run:
         description: Successful authentication run at the same source commit
         required: true
       session_run:
         description: Successful sustained interpreter/session regression at the same source commit
+        required: true
+      process_run:
+        description: Successful dual-architecture native ELF and process regression at the same source commit
         required: true
 permissions:
   contents: write
@@ -40,6 +43,7 @@ jobs:
       TAG: ${{ inputs.release_tag }}
       AUTH_RUN: ${{ inputs.authentication_run }}
       SESSION_RUN: ${{ inputs.session_run }}
+      PROCESS_RUN: ${{ inputs.process_run }}
       EXPECTED_SHA: ''
     steps:
       - uses: actions/checkout@v4
@@ -55,23 +59,24 @@ jobs:
           build_run=$(jq -er '.build_run | strings' "$request")
           auth_run=$(jq -er '.authentication_run | strings' "$request")
           session_run=$(jq -er '.session_run | strings' "$request")
+          process_run=$(jq -er '.process_run | strings' "$request")
           tag=$(jq -er '.release_tag | strings' "$request")
           sha=$(jq -er '.source_sha | strings' "$request")
-          [[ "$build_run" =~ ^[0-9]+$ && "$auth_run" =~ ^[0-9]+$ && "$session_run" =~ ^[0-9]+$ ]]
+          [[ "$build_run" =~ ^[0-9]+$ && "$auth_run" =~ ^[0-9]+$ && "$session_run" =~ ^[0-9]+$ && "$process_run" =~ ^[0-9]+$ ]]
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+-native-preview\.[0-9]+$ ]]
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$EVENT_RUN_ID" != "$build_run" ] && [ "$EVENT_RUN_ID" != "$auth_run" ] && [ "$EVENT_RUN_ID" != "$session_run" ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$EVENT_RUN_ID" != "$build_run" ] && [ "$EVENT_RUN_ID" != "$auth_run" ] && [ "$EVENT_RUN_ID" != "$session_run" ] && [ "$EVENT_RUN_ID" != "$process_run" ]; then
             echo 'This event is not one of the requested validation runs.'
             exit 0
           fi
-          for run in "$build_run" "$auth_run" "$session_run"; do
+          for run in "$build_run" "$auth_run" "$session_run" "$process_run"; do
             gh api "repos/$GH_REPO/actions/runs/$run" > /tmp/requested-run.json
             if ! jq -e '.status == "completed" and .conclusion == "success"' /tmp/requested-run.json >/dev/null; then
               echo 'The requested validations have not all succeeded. No images published; completion events will check again.'
               exit 0
             fi
           done
-          printf 'SOURCE_RUN=%s\nAUTH_RUN=%s\nSESSION_RUN=%s\nTAG=%s\nEXPECTED_SHA=%s\n' "$build_run" "$auth_run" "$session_run" "$tag" "$sha" >> "$GITHUB_ENV"
+          printf 'SOURCE_RUN=%s\nAUTH_RUN=%s\nSESSION_RUN=%s\nPROCESS_RUN=%s\nTAG=%s\nEXPECTED_SHA=%s\n' "$build_run" "$auth_run" "$session_run" "$process_run" "$tag" "$sha" >> "$GITHUB_ENV"
           printf 'publish=true\n' >> "$GITHUB_OUTPUT"
       - name: Require a successful complete native installation and Linux guest run
         id: source
@@ -97,9 +102,15 @@ jobs:
           jq -e --arg sha "$source_sha" --arg repo "$GH_REPO" '.head_sha == $sha and .repository.full_name == $repo and .path == ".github/workflows/native-timer-session.yml" and .conclusion == "success"' /tmp/session.json
           gh api "repos/$GH_REPO/actions/runs/$SESSION_RUN/jobs" > /tmp/session-jobs.json
           jq -e 'any(.jobs[]; .name == "timer-session" and .conclusion == "success" and any(.steps[]; .name == "Check root transitions after ten minutes of interpreter load" and .conclusion == "success"))' /tmp/session-jobs.json
+          [[ "$PROCESS_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$PROCESS_RUN" > /tmp/process.json
+          jq -e --arg sha "$source_sha" --arg repo "$GH_REPO" '.head_sha == $sha and .repository.full_name == $repo and .path == ".github/workflows/native-process.yml" and .conclusion == "success"' /tmp/process.json
+          gh api "repos/$GH_REPO/actions/runs/$PROCESS_RUN/jobs" > /tmp/process-jobs.json
+          jq -e 'any(.jobs[]; .name == "process" and .conclusion == "success" and any(.steps[]; .name == "Test native x86 and ARM process lifecycle" and .conclusion == "success"))' /tmp/process-jobs.json
           printf 'sha=%s\n' "$(jq -r .head_sha /tmp/source.json)" >> "$GITHUB_OUTPUT"
           printf 'run=%s\n' "$SOURCE_RUN" >> "$GITHUB_OUTPUT"
           printf 'session=%s\n' "$SESSION_RUN" >> "$GITHUB_OUTPUT"
+          printf 'process=%s\n' "$PROCESS_RUN" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         with:
@@ -114,6 +125,13 @@ jobs:
           run-id: ${{ steps.source.outputs.session }}
           github-token: ${{ github.token }}
           path: session-evidence
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
+        with:
+          name: native-process-validation
+          run-id: ${{ steps.source.outputs.process }}
+          github-token: ${{ github.token }}
+          path: process-evidence
       - name: Verify the exact images, source archives and both architecture records
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         env:
@@ -143,6 +161,8 @@ jobs:
             grep -q "NATIVE LINUX GUEST PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX APPLICATIONS PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX TOOLKIT PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q "LINUX DESKTOP ID LAUNCH PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q "LINUX APPLICATION CENTER PAINT PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "DESKTOP PASS $arch" "evidence/guest-validation-$arch.log"
             test -s "evidence/$arch-linux-guest-gui.ppm"
             test -s "evidence/$arch-linux-guest-consent.ppm"
@@ -155,6 +175,13 @@ jobs:
           grep -q '^OUTER QEMU amd64 phase 1 accelerator KVM' session-evidence/test.log
           printf 'Native session regression: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$SESSION_RUN" >> release/PROVENANCE.txt
           tar -C session-evidence -czf release/native-session-validation.tar.gz .
+          grep -q '^LARGE NATIVE ELF PASS x86_64' process-evidence/process-validation.log
+          grep -q '^LARGE NATIVE ELF PASS arm64' process-evidence/process-validation.log
+          grep -q '^NATIVE CPP PASS x86_64' process-evidence/process-validation.log
+          grep -q '^NATIVE CPP PASS arm64' process-evidence/process-validation.log
+          printf 'Native process regression: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$PROCESS_RUN" >> release/PROVENANCE.txt
+          # Attach logs, not the bare diagnostic ISO generated by this suite.
+          find process-evidence -type f -name '*.log' -print0 | tar --null -T - -czf release/native-process-validation.tar.gz
           cp AUTHENTICATION.md release/
           # Release attachments describe this validated image, not development
           # wording such as "the next native build" from its source snapshot.
@@ -165,11 +192,17 @@ jobs:
           cat > /tmp/native-notes.md <<EOF
           自研 C / 汇编内核和原生 GUI，AMD64 / ARM64 图形安装 ISO。
 
+          本次扩展原生静态 ELF 加载：多个 RX、只读和 RW/NX 段分别映射，清零 BSS，保留栈保护页，分配失败时完整回收。文件仍限 64 KiB，映像最多 127 页，另有一页栈；尚不支持动态链接或 Linux ABI。双架构进程回归实际检查较大程序执行、文件读写、只读/NX 故障隔离与内存回收，作为同源码发布门槛。
+
+          新增直接在原生内核运行的 freestanding C++17 示例和双架构编译目标，使用原生系统调用；实际启动测试验证输出、退出与内存回收。仅支持不依赖外部运行库的 C++ 特性，不包含原生 libstdc++、异常、RTTI 或 Linux 标准库。
+
+          原生终端新增 linux open DESKTOP_ID.desktop，可直接启动客体中已安装的桌面应用；原有应用别名和首次开启确认保留。修复应用中心窗口已映射但未绘制就被判定就绪的问题，等待 GTK 首帧绘制完成后再判定就绪。解释器浮点临时数组改为按 64 位清零，保持原有精确运算与舍入测试；微基准结果不等同于 Firefox 整体加速，实际耗时见附件。
+
           离线 ISO 内含原生系统、Linux 6.12、Debian riscv64、APT、Xorg、Xterm、twm、C++ 应用中心、Firefox ESR、Thunar、Mousepad、C++ 工具链和基础命令。安装和启动随附桌面无需下载；使用 APT 添加软件需要网络。
 
           原生桌面用 linux open applications 打开 Linux 应用中心，自动发现和搜索已安装的桌面应用。安装按钮打开真实 APT 终端。客体内 mnos-gui list 列应用，mnos-gui open 桌面ID 启动桌面应用，mnos-gui run 程序 [参数] 运行其他程序；复用一个 X11 会话。
 
-          新增 32 个离线工具入口，按网络、逆向分析、密码校验、编译开发和系统工具分类：包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、OpenSSL、GCC/G++、NASM、CMake、Git 和 Htop。点击图标在终端里打开该工具的真实帮助。mnos-tools list / packages / check 查看工具、对应软件包和安装状态，mnos-tools help -cn 查看中文说明；mnos-gui show network 打开网络类别。GDB 所需的 Python 库作为上游依赖保留，mnOS 新增程序由 C++ 编写。GCC 生成 riscv64 程序；NASM 生成的 x86 程序不能在当前客体直接执行。
+          内置 32 个离线工具入口，按网络、逆向分析、密码校验、编译开发和系统工具分类：包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、OpenSSL、GCC/G++、NASM、CMake、Git 和 Htop。点击图标在终端里打开该工具的真实帮助。mnos-tools list / packages / check 查看工具、对应软件包和安装状态，mnos-tools help -cn 查看中文说明；mnos-gui show network 打开网络类别。GDB 所需的 Python 库作为上游依赖保留，mnOS 新增程序由 C++ 编写。GCC 生成 riscv64 程序；NASM 生成的 x86 程序不能在当前客体直接执行。
 
           AMD64 原生 ATA 驱动协商每次最多 16 扇区的 READ/WRITE MULTIPLE，减少 PIO 状态轮询；不支持该能力的磁盘使用单扇区路径。保留写入刷新和错误处理，并验证慢磁盘完成等待。该改动不代表硬件虚拟化或已测得的整体性能倍数。
 
@@ -193,7 +226,7 @@ jobs:
 
           两种架构均通过真实安装、移除 ISO 后启动、APT 更新及安装、应用中心、Mousepad、Firefox JavaScript 绘图、键盘鼠标和持久化测试；还实际编译并执行 C++ 程序、命中 GDB 断点、记录 Strace 系统调用、用 Nmap 探测客体本机端口并打开工具帮助窗口。同一源码的验证器、包管理事务及 GTK 应用中心测试通过。实际文件大小、校验和、完整包清单、对应源码及截图日志见附件。超过 GitHub 单文件上限的对应源码以编号分卷提供，重组说明见 SOURCE-ARCHIVES.md。旧 USB 驱动预览 ISO 不含本次 Linux 应用环境。
 
-          [安装与客体测试](https://github.com/$GH_REPO/actions/runs/$SOURCE_RUN) · [认证测试](https://github.com/$GH_REPO/actions/runs/$AUTH_RUN) · [持续负载会话测试](https://github.com/$GH_REPO/actions/runs/$SESSION_RUN)
+          [安装与客体测试](https://github.com/$GH_REPO/actions/runs/$SOURCE_RUN) · [认证测试](https://github.com/$GH_REPO/actions/runs/$AUTH_RUN) · [持续负载会话测试](https://github.com/$GH_REPO/actions/runs/$SESSION_RUN) · [原生程序与进程测试](https://github.com/$GH_REPO/actions/runs/$PROCESS_RUN)
           EOF
           printf '\n' >> /tmp/native-notes.md
           cat release/PERFORMANCE.md >> /tmp/native-notes.md

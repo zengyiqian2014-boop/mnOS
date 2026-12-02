@@ -29,7 +29,10 @@ static struct decoded decode(uint64_t raw,unsigned bits) {
 }
 static void trim(struct integer *a) { while(a->count&&!a->word[a->count-1])--a->count; }
 static void set(struct integer *a,uint64_t v,unsigned shift) {
-    memset(a,0,sizeof *a);if(!v)return;
+    /* Addition/subtraction read zero limbs beyond count. Clear the whole array
+     * with aligned word stores instead of the native byte-at-a-time memset. */
+    for(unsigned at=0;at<LIMBS;++at)a->word[at]=0;
+    a->count=0;if(!v)return;
     unsigned i=shift/64,n=shift%64;
     a->word[i]=v<<n;a->count=i+1;
     if(n&&(v>>(64-n))){a->word[i+1]=v>>(64-n);++a->count;}

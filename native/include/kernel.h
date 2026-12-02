@@ -119,12 +119,18 @@ struct irq_frame {
     uint64_t vector, error, rip, cs, rflags, rsp, ss;
 };
 #endif
+struct user_mapping {
+    uint64_t address, physical;
+    uint32_t flags; /* ELF PF_R=4, PF_W=2, PF_X=1; never writable + executable. */
+};
 struct task {
     struct irq_frame frame;
 #ifdef __aarch64__
     uint64_t thread_pointer; /* TPIDR_EL0 belongs to this user context. */
 #endif
     uint64_t cr3, code, data, stack;
+    const struct user_mapping *mappings;
+    unsigned mapping_count;
     uint64_t switches;
     uint64_t wake_tick;
     bool ready;
@@ -193,6 +199,7 @@ uint64_t pages_free(void);
 uint64_t pages_total(void);
 uint64_t address_space(uint64_t code, uint64_t data, uint64_t stack);
 uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack);
+uint64_t address_space_mapped_try(const struct user_mapping *, unsigned count);
 void address_space_destroy(uint64_t root);
 void interrupts_init(void);
 void tasks_init(void);

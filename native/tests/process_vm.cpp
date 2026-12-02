@@ -155,7 +155,8 @@ int main(int argc, char **argv) {
         require(run({tool, "format", disk.string(), "32"}) == 0, "format");
         mnfs({"mkdir", "/bin"}); mnfs({"mkdir", "/root"});
         auto programs = build / (arch == "arm64" ? "arm64/user" : "user");
-        for (auto name: {"hello", "fault", "badptr", "isolate", "fpstate", "simdstate", "tlsstate", "filetest"})
+        for (auto name: {"hello", "fault", "badptr", "isolate", "fpstate", "simdstate", "tlsstate", "filetest",
+                         "large", "largefaultro", "largenx", "cpphello"})
             mnfs({"import", std::string("/bin/") + name, (programs / (std::string(name)+".elf")).string()});
         mnfs({"import", "/root/hidden", (programs / "hello.elf").string()});
         require(run({tool, disk.string(), "import", "/bin/hello", (programs / "hello.elf").string()}) != 0,
@@ -176,6 +177,29 @@ int main(int argc, char **argv) {
             vm.wait("PROCESS " + file_pid + " exited status=0", file_mark);
             vm.wait("PROCESS reaped; pages restored=1 pid=" + file_pid + "\n", file_mark);
             if (phase == 2) vm.wait("FILE: previous boot data present", file_mark);
+            auto large_before = vm.pages();
+            auto cpp_mark = vm.command("exec /disk/bin/cpphello", "CPP: native C++ program executed");
+            auto cpp_pid = vm.launched(cpp_mark);
+            vm.wait("PROCESS " + cpp_pid + " exited status=0", cpp_mark);
+            vm.wait("PROCESS reaped; pages restored=1 pid=" + cpp_pid + "\n", cpp_mark);
+            require(vm.pages() == large_before, "C++ program leaks pages");
+            auto large_mark = vm.command("exec /disk/bin/large",
+                "LARGE: multi-page code, read-only data, BSS, scheduling and file I/O passed");
+            auto large_pid = vm.launched(large_mark);
+            vm.wait("PROCESS " + large_pid + " exited status=0", large_mark);
+            vm.wait("PROCESS reaped; pages restored=1 pid=" + large_pid + "\n", large_mark);
+            if (phase == 2) vm.wait("LARGE: previous boot file present", large_mark);
+            require(vm.pages() == large_before, "large program leaks pages");
+            for (auto probe: {"largefaultro", "largenx"}) {
+                auto m = vm.command(std::string("exec /disk/bin/") + probe,
+                    std::string(probe) == "largefaultro" ?
+                    "LARGE-RO: trying to write later read-only page" :
+                    "LARGE-NX: trying to execute later data page");
+                auto trapped = vm.launched(m);
+                vm.wait("PROCESS " + trapped + " fault status=", m);
+                vm.wait("PROCESS reaped; pages restored=1 pid=" + trapped + "\n", m);
+                require(vm.pages() == large_before, "large permission fault leaks pages");
+            }
             if (phase == 1) {
                 auto free = vm.pages();
                 for (unsigned i=0;i<12;i++) vm.hello("/disk/bin/hello");
@@ -243,6 +267,9 @@ int main(int argc, char **argv) {
                     vm.output.find("rootadmintest785") == std::string::npos, "password leaked");
             std::cout << "PASS " << arch << " phase " << phase << ": MNFS exec, dynamic processes, preemption, fault isolation and reclamation\n";
         }
-        mnfs({"check"}); fs::remove_all(work); return 0;
+        mnfs({"check"}); fs::remove_all(work);
+        std::cout << "LARGE NATIVE ELF PASS " << arch << '\n';
+        std::cout << "NATIVE CPP PASS " << arch << '\n';
+        return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

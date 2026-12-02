@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "phys.h"
 #include "platform.h"
+#include "user_mapping.h"
 #define ADDR 0x0000fffffffff000ULL
 #define AF (1ULL << 10)
 #define SH (3ULL << 8)
@@ -211,6 +212,13 @@ uint64_t address_space(uint64_t code, uint64_t data, uint64_t stack) {
     return root;
 }
 uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack) {
+    const struct user_mapping map[] = {
+        {USER_BASE, code, 5}, {USER_DATA, data, 6}, {USER_STACK, stack, 6}
+    };
+    return address_space_mapped_try(map, ARRAY_SIZE(map));
+}
+uint64_t address_space_mapped_try(const struct user_mapping *map, unsigned count) {
+    if (!user_mappings_valid(map, count)) return 0;
     uint64_t pages[4];
     for (unsigned i = 0; i < 4; ++i) {
         pages[i] = page_try_alloc();
@@ -222,9 +230,11 @@ uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack) {
     root[(USER_BASE >> 39) & 511] = pages[1] | 3;
     l1[(USER_BASE >> 30) & 511] = pages[2] | 3;
     l2[(USER_BASE >> 21) & 511] = pages[3] | 3;
-    l3[(USER_BASE >> 12) & 511] = code | 3 | RAM | USER | RO | PXN;
-    l3[(USER_DATA >> 12) & 511] = data | 3 | RAM | USER | PXN | UXN;
-    l3[(USER_STACK >> 12) & 511] = stack | 3 | RAM | USER | PXN | UXN;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t flags = 3 | RAM | USER | PXN | ((map[i].flags & 2) ? 0 : RO) |
+                         ((map[i].flags & 1) ? 0 : UXN);
+        l3[(map[i].address >> 12) & 511] = map[i].physical | flags;
+    }
     return (uintptr_t)root;
 }
 /* The selected TTBR0 must already be different and its TLB invalidated. */

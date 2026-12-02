@@ -20,6 +20,11 @@ files, processes, system, commands and packages. open applications shows
 the searchable GTK center; open desktop shows Xterm. open terminal returns
 to the Linux console. Inside Linux: mnos-gui list; mnos-gui open DESKTOP_ID;
 mnos-gui run PROGRAM [ARG...]. Install opens the real APT terminal.
+From the native terminal: linux open DESKTOP_ID.desktop launches any
+installed desktop entry, for example org.xfce.mousepad.desktop. Find IDs
+with mnos-gui list inside Linux. IDs use ASCII letters/digits, dot, dash,
+or underscore (up to 127 bytes); the guest reports missing entries.
+This does not install packages or convert incompatible binaries.
 Debian riscv64 provides real APT, DEB dependencies and graphical X11 apps.
 Inside Linux: apt update; apt install PACKAGE; apt list --installed.
 Use riscv64/all DEBs. Official AMD64/ARM64 VS Code packages do not run here.
@@ -95,8 +100,8 @@ kernel memory
 
 kernel uptime
 Time since this boot
-Read-only: seconds from the kernel timer. This is uptime, not wall-clock
-time or a measurement of performance.
+Read-only: elapsed seconds from the monotonic hardware counter, independent
+of delayed timer interrupts. This is uptime, not calendar time or a benchmark.
 Example:
 uptime
 
@@ -301,9 +306,11 @@ kernel gc /disk
 [kernel] exec PATH
 Launch a native ELF application
 No root: executable must be readable through your path policy. Only
-static mnOS ELF64 for the current architecture is accepted. Current
-limits: one 4 KiB RX segment plus one 4 KiB RW/NX segment; no argv,
-shared libraries or Linux syscalls. Invalid executables are rejected.
+static mnOS ELF64 for the current architecture is accepted. Input files
+are limited to 64 KiB, with up to 127 image pages plus a guarded stack.
+RX, read-only and RW/NX segments may span pages; BSS starts zeroed.
+No argv, dynamic linking, TLS or Linux syscalls. Invalid executables,
+overlapping pages and writable executable mappings are rejected.
 Use ps and kill PID to inspect/stop your applications.
 Example:
 exec /ram/bin/hello

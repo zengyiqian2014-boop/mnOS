@@ -19,6 +19,10 @@ commands、desktop、packages、applications、browser、file-manager、editor�
 open applications 打开可搜索的 GTK 应用中心；open desktop 打开图形终端。
 open terminal 回控制台。客体中：mnos-gui list 列应用；open 桌面ID 启动应用，
 run 程序 [参数] 启动其他图形程序。安装按钮打开真实 APT 终端。
+原生终端可直接执行 linux open DESKTOP_ID.desktop 启动已安装的应用，
+例如 linux open org.xfce.mousepad.desktop；客体 mnos-gui list 列出 ID。
+ID 限 ASCII 字母、数字、点、短横线或下划线，最长 127 字节；
+客体报告未安装的条目。此命令不会安装软件或转换不兼容的二进制。
 内置 Debian riscv64，支持真实 APT、DEB 依赖和 X11 图形程序。
 客体内：apt update；apt install 包名；apt list --installed。
 DEB 请选择 riscv64/all。官方 AMD64/ARM64 VS Code 包不能直接执行。
@@ -89,7 +93,7 @@ kernel memory
 
 kernel uptime
 本次启动的运行时间
-只读：根据内核定时器计算启动后的秒数。
+只读：根据单调硬件计数器计算运行秒数，不受定时中断积压影响。
 这是运行时长，不是日历时间，也不是性能测试。
 示例：
 uptime
@@ -291,9 +295,11 @@ kernel gc /disk
 [kernel] exec PATH
 启动原生 ELF 应用
 无需 root，但必须有读取目标文件的权限。
-仅接收当前架构的静态 mnOS ELF64：一个 4 KiB RX 代码段和
-一个 4 KiB RW/NX 数据段，尚无参数、共享库和 Linux 系统调用。
-不合要求的文件会被拒绝；用 ps、kill PID 查询或停止自己的程序。
+仅接收当前架构的静态 mnOS ELF64，文件最大 64 KiB，
+映像最多 127 页，另有带保护页的栈。RX、只读和 RW/NX 段
+可跨多页，BSS 清零。尚无参数、动态链接、TLS 或 Linux 系统调用。
+拒绝无效文件、重叠页及可写可执行映射。
+用 ps、kill PID 查询或停止自己的程序。
 示例：
 exec /ram/bin/hello
 

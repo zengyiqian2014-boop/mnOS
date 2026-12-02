@@ -12,9 +12,13 @@
 #include <unistd.h>
 using namespace std::chrono_literals;
 static void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-static pid_t start(const char *program, const char *title, const char *seconds) {
+static pid_t start(const char *program, const char *title, const char *seconds,bool painted=false) {
     pid_t child = fork(); require(child >= 0, "fork");
-    if (!child) { execl(program, program, title, seconds, static_cast<char *>(nullptr)); _exit(127); }
+    if (!child) {
+        if(painted)execl(program,program,title,seconds,"--painted",static_cast<char *>(nullptr));
+        else execl(program, program, title, seconds, static_cast<char *>(nullptr));
+        _exit(127);
+    }
     return child;
 }
 static void finish(pid_t child, int expected) {
@@ -75,7 +79,29 @@ int main(int argc, char **argv) {
         Window late = XCreateSimpleWindow(display, root, 0, 0, 160, 80, 0, 0, 0);
         XStoreName(display, late, "mnOS late fixture"); XMapWindow(display, late); XSync(display, False);
         finish(waiter, 0); XDestroyWindow(display, late);
+        // Mapping and a title are insufficient for the owned appcenter. Its
+        // after-paint property must be present, and a covering client fails.
+        Window canvas=XCreateSimpleWindow(display,root,300,240,200,100,0,0,0);
+        XStoreName(display,canvas,"mnOS painted fixture");XMapWindow(display,canvas);XSync(display,False);
+        waiter=start(argv[1],"painted fixture","4",true);
+        std::this_thread::sleep_for(250ms);
+        require(waitpid(waiter,&status,WNOHANG)==0,"mapped but unpainted window passed");
+        Atom painted=XInternAtom(display,"_MNOS_GUI_PAINTED",False);unsigned long ready=0;
+        XChangeProperty(display,canvas,painted,XA_CARDINAL,32,PropModeReplace,reinterpret_cast<unsigned char *>(&ready),1);
+        XSync(display,False);std::this_thread::sleep_for(250ms);
+        require(waitpid(waiter,&status,WNOHANG)==0,"zero readiness passed");
+        GC paint=XCreateGC(display,canvas,0,nullptr);XSetForeground(display,paint,WhitePixel(display,DefaultScreen(display)));
+        XFillRectangle(display,canvas,paint,0,0,200,100);ready=1;
+        XChangeProperty(display,canvas,painted,XA_CARDINAL,32,PropModeReplace,reinterpret_cast<unsigned char *>(&ready),1);
+        XSync(display,False);finish(waiter,0);
+        Window cover=XCreateSimpleWindow(display,root,300,240,200,100,0,0,0);
+        XMapRaised(display,cover);XSync(display,False);waiter=start(argv[1],"painted fixture","4",true);
+        std::this_thread::sleep_for(250ms);
+        require(waitpid(waiter,&status,WNOHANG)==0,"covered painted window passed");
+        XRaiseWindow(display,canvas);XSync(display,False);finish(waiter,0);
+        XFreeGC(display,paint);XDestroyWindow(display,cover);XDestroyWindow(display,canvas);
         XDestroyWindow(display, frame); XDestroyWindow(display, hidden); XCloseDisplay(display);
         std::cout << "WINDOW WAIT PASS: hidden/mapped/reparented/renamed windows, UTF-8 title, timeout and disappearing windows\n";
+        std::cout << "WINDOW PAINT PASS: delayed first paint, readiness property, occlusion and foreground raise\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

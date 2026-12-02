@@ -5,6 +5,7 @@
 #include "process.h"
 #include "auth.h"
 #include "usercopy.h"
+#include "user_mapping.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -15,13 +16,14 @@
 static unsigned char arena[ARENA_PAGES][4096] __attribute__((aligned(4096)));
 static unsigned char used[ARENA_PAGES], table[ARENA_PAGES];
 static unsigned available = ARENA_PAGES, allocated, calls, fail_at;
+static bool scattered;
 static uint64_t active_root;
 static struct cpu cpu;
 static uint32_t uid = 1000;
 static bool logged = true;
 static char output[1024 * 1024];
 static size_t output_used;
-static unsigned char image[1024];
+static unsigned char image[65536];
 #ifdef __aarch64__
 #define ELF_MACHINE 183
 static unsigned cache_syncs;
@@ -59,7 +61,9 @@ void *phys_pointer(uint64_t p) {
 uint64_t pages_free(void) { return available - allocated; }
 uint64_t page_try_alloc(void) {
     if (++calls == fail_at) return 0;
-    for (unsigned i = 0; i < available; ++i) if (!used[i]) {
+    for (unsigned n = 0; n < available; ++n) {
+        unsigned i = scattered ? (n * 13) % available : n;
+        if (used[i]) continue;
         used[i] = 1; ++allocated; memset(arena[i], 0, PAGE);
         return (i + 1) * PAGE;
     }
@@ -75,6 +79,18 @@ void page_free(uint64_t p) {
 }
 uint64_t address_space_try(uint64_t code, uint64_t data, uint64_t stack) {
     assert(code && data && stack);
+    const struct user_mapping maps[] = {
+        {USER_BASE, code, 5}, {USER_DATA, data, 6},
+#ifdef __aarch64__
+        {USER_STACK, stack, 6}
+#else
+        {USER_STACK - PAGE, stack, 6}
+#endif
+    };
+    return address_space_mapped_try(maps, ARRAY_SIZE(maps));
+}
+uint64_t address_space_mapped_try(const struct user_mapping *maps, unsigned count) {
+    assert(user_mappings_valid(maps, count));
     uint64_t p[4] = {0};
     for (unsigned n = 0; n < 4; ++n) {
         p[n] = page_try_alloc();
@@ -95,6 +111,7 @@ static void put(size_t off, uint64_t value, size_t n) {
     for (size_t i = 0; i < n; ++i) image[off + i] = (unsigned char)(value >> (i * 8));
 }
 static void fixture(void) {
+    memset(image, 0, sizeof image);
     memcpy(image, "\177ELF\2\1\1", 7);
     put(16, 2, 2); put(18, ELF_MACHINE, 2); put(20, 1, 4); put(24, USER_BASE, 8);
     put(32, 64, 8); put(52, 64, 2); put(54, 56, 2); put(56, 2, 2);
@@ -103,6 +120,18 @@ static void fixture(void) {
     put(120, 1, 4); put(124, 6, 4); put(128, 512, 8); put(136, USER_DATA, 8);
     put(152, 16, 8); put(160, PAGE, 8); put(168, 1, 8);
     memset(image + 256, 0x90, 16); memset(image + 512, 0x42, 16);
+}
+static void large_fixture(void) {
+    fixture();
+    put(24, USER_BASE + 16 * PAGE + 16, 8); put(56, 3, 2);
+    put(72, 4096, 8); put(80, USER_BASE + 16 * PAGE, 8);
+    put(96, 8200, 8); put(104, 3 * PAGE, 8);
+    put(124, 4, 4); put(128, 16384, 8); put(136, USER_BASE + 32 * PAGE, 8);
+    put(152, 4100, 8); put(160, 2 * PAGE, 8);
+    put(176, 1, 4); put(180, 6, 4); put(184, 24576, 8);
+    put(192, USER_BASE + 48 * PAGE, 8); put(208, 5000, 8);
+    put(216, 4 * PAGE, 8); put(224, 1, 8);
+    for (unsigned i = 4096; i < 32768; ++i) image[i] = (unsigned char)(i * 13 + 7);
 }
 static int start(void) {
 #ifdef __aarch64__
@@ -233,6 +262,78 @@ static void permissions(void) {
     boot_context(); process_reap(); assert(!allocated); cleanup();
     puts("PASS: pointer bounds, syscall allowlist, PID owner/root checks, session revocation");
 }
+static void large_programs(void) {
+    scattered = true;
+    large_fixture();
+    /* Bad ELF is rejected before any page allocation or existing-task mutation. */
+    unsigned before_calls = calls;
+    put(180, 7, 4);
+    assert(process_start(image, sizeof image, "/ram/bin/large") == -8 && calls == before_calls);
+    put(180, 6, 4);
+    for (unsigned n = 1; n <= 15; ++n) {
+        fail_at = calls + n;
+        assert(process_start(image, sizeof image, "/ram/bin/large") == -12);
+        fail_at = 0; assert(!allocated && !process_active());
+    }
+    assert(!process_start(image, sizeof image, "/ram/bin/large"));
+    struct task *one = choose();
+    uint64_t one_pid = pid();
+    assert(allocated == 15 && one->mapping_count == 10);
+    assert(one->mappings[1].physical != one->mappings[0].physical + PAGE);
+    for (unsigned i = 0; i < one->mapping_count; ++i) {
+        const struct user_mapping *m = &one->mappings[i];
+        unsigned char *p = phys_pointer(m->physical);
+        for (unsigned j = 0; j < PAGE; ++j) {
+            uint64_t va = m->address + j;
+            unsigned char expected = 0;
+            if (va >= USER_BASE + 16 * PAGE && va < USER_BASE + 16 * PAGE + 8200)
+                expected = image[4096 + va - USER_BASE - 16 * PAGE];
+            if (va >= USER_BASE + 32 * PAGE && va < USER_BASE + 32 * PAGE + 4100)
+                expected = image[16384 + va - USER_BASE - 32 * PAGE];
+            if (va >= USER_BASE + 48 * PAGE && va < USER_BASE + 48 * PAGE + 5000)
+                expected = image[24576 + va - USER_BASE - 48 * PAGE];
+            assert(p[j] == expected);
+        }
+    }
+    const uint64_t later_data = USER_BASE + 50 * PAGE;
+    unsigned char *owned = user_buffer(one, later_data + 31, 32, true);
+    assert(owned); memset(owned, 0xcd, 32);
+    assert(user_buffer(one, USER_BASE + 17 * PAGE, PAGE, false));
+    assert(!user_buffer(one, USER_BASE + 17 * PAGE, 1, true));
+    assert(user_buffer(one, USER_BASE + 32 * PAGE, PAGE, false));
+    assert(!user_buffer(one, USER_BASE + 32 * PAGE, 1, true));
+    assert(!user_buffer(one, USER_BASE + 19 * PAGE, 1, false));
+    assert(!user_buffer(one, later_data + PAGE - 1, 2, true));
+    assert(!user_buffer(one, UINT64_MAX, 2, false));
+    assert(!process_start(image, sizeof image, "/ram/bin/large"));
+    assert(choose() == one); struct task *two = choose();
+    assert(two && two != one && allocated == 30);
+    unsigned char *private = user_buffer(two, later_data + 31, 32, true);
+    assert(private && private != owned);
+    for (unsigned i = 0; i < 32; ++i) assert(!private[i] && owned[i] == 0xcd);
+    uint64_t two_pid = pid(); kill_pid(one_pid); boot_context(); process_reap();
+    assert(allocated == 15 && choose() == two && pid() == two_pid);
+    process_exit(0, "exited"); process_reap(); assert(allocated == 15);
+    boot_context(); process_reap(); assert(!allocated);
+    struct user_mapping maps[] = {{USER_BASE, PAGE, 5}, {USER_DATA, 2 * PAGE, 6}};
+    assert(user_mappings_valid(maps, 2));
+    maps[1].physical = PAGE; assert(!user_mappings_valid(maps, 2)); /* RX/RW alias. */
+    maps[1].physical = 2 * PAGE; maps[1].address = USER_BASE;
+    assert(!user_mappings_valid(maps, 2));
+    maps[1].address = USER_DATA; maps[1].flags = 7;
+    assert(!user_mappings_valid(maps, 2));
+    fixture();
+    put(136, USER_BASE + 8 * PAGE, 8); put(160, 126 * PAGE, 8);
+    assert(!process_start(image, sizeof image, "/ram/bin/max-bss"));
+    struct task *maximum = choose();
+    assert(allocated == 133 && maximum->mapping_count == 128);
+    unsigned char *last = user_buffer(maximum, USER_BASE + 134 * PAGE - 1, 1, true);
+    assert(last && !*last); *last = 0x92;
+    assert(!user_buffer(maximum, USER_BASE + 134 * PAGE, 1, true));
+    process_exit(0, "exited"); boot_context(); process_reap(); assert(!allocated);
+    cleanup(); fixture(); scattered = false;
+    puts("PASS: multi-page RX/R/RW, all 15 allocation failures, BSS/padding zero, private pages, permissions and full wipe/reap");
+}
 static void pressure(void) {
     available = 1024; unsigned count = 0;
     while (!start()) ++count;
@@ -256,7 +357,7 @@ static double time_picks(unsigned count) {
 }
 int main(void) {
     cpu.completed = 1; boot_context(); fixture();
-    allocation_failures(); parallel(); sleeping(); permissions(); pressure();
+    allocation_failures(); parallel(); sleeping(); permissions(); pressure(); large_programs();
     double one = time_picks(1), many = time_picks(512);
     printf("BENCH (host sanitizer, no context switch): ready-queue selection 1 process %.1f ns, 512 processes %.1f ns\n", one, many);
     puts("PASS: production dynamic process manager under ASan/UBSan");

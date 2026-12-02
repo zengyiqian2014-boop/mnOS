@@ -20,6 +20,10 @@ the searchable application center. `linux open desktop` opens an Xterm;
 Software interpretation is slow, especially during first startup; see
 [PERFORMANCE.md](PERFORMANCE.md) for this release's measured CI wall times.
 
+You can also run `linux open org.xfce.mousepad.desktop` from the native terminal.
+Use `mnos-gui list` inside Linux to find other installed desktop IDs. This starts
+an installed application; it does not install a package or convert its CPU ABI.
+
 In the Linux terminal:
 
 ```sh
@@ -51,6 +55,11 @@ Linux before `linux stop`; forced stop can lose unsaved guest changes.
 running. Logging out stops the guest and clears its RAM, retaining its disk.
 
 ## Compatibility
+
+Native `exec PATH` accepts static mnOS ELF64 files up to 64 KiB, with at most
+127 image pages and one guarded stack page. The RX/read-only/RW segments have
+separate permissions; this original ABI does not supply a dynamic linker or
+Linux system calls. `ps` and `kill PID` manage the caller's native programs.
 
 The guest is a single RV64GC software CPU with X11, not hardware virtualization
 or a 3D accelerator. APT supports riscv64/all packages. Official AMD64/ARM64
