@@ -15,10 +15,11 @@
 `mnos packages` 列出本机软件包，`mnos full --without 包名…` 排除本次不装的组件。
 更新会先校验 GitHub Raw 的签名版本索引，再下载对应组件。
 `mnos --uninstall 包名` 用于卸载，支持工具链保护。已发布的小型 USB 预览包是原生系统安装器，
-不包含新的 Linux 应用环境。已发布的原生版 0.10 集成 Debian riscv64、APT、X11、
+不包含新的 Linux 应用环境。已发布的原生版 0.11 集成 Debian riscv64、APT、X11、
 Firefox ESR、C++ 应用中心、自写 VirtIO 网卡驱动及客体持久存储，两架构均通过
-原生安装、GUI、APT 和持久化测试。当前开发中的 32 项离线工具和原生 ATA 多扇区
-传输需要下一次测试通过后的新版本；不会自动出现在已有 ISO 中。
+原生安装、GUI、APT 和持久化测试。0.11 新增五类共 32 个离线工具入口，优化原生
+ATA 多扇区传输，并修复大 EFI 镜像与内核目标地址重叠导致的启动失败。两份镜像
+均实测 C++ 编译执行、GDB 断点、Strace、本机回环 Nmap 和图形帮助窗口。
 详见[构建、使用与测试范围](native/guest/README.md)。
 
 **当前开发分成两版：[自研版与 Linux 版](EDITIONS.zh.md)。** 自研版运行原生 C/汇编内核和 GUI，
@@ -27,10 +28,10 @@ Firefox ESR、C++ 应用中心、自写 VirtIO 网卡驱动及客体持久存储
 官方 VS Code、硬件虚拟化和加速 3D。
 构建、权限、命令和兼容范围见版本说明。
 
-**自研版 0.10 Preview 1 已发布：**
-[AMD64 安装 ISO，620.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.10-native-preview.1/mnOS-native-0.10-preview.1-amd64.iso)
-· [ARM64 安装 ISO，619.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.10-native-preview.1/mnOS-native-0.10-preview.1-arm64.iso)
-· [校验和、源码和测试范围](https://github.com/zengyiqian2014-boop/mnOS/releases/tag/v0.10-native-preview.1)。
+**自研版 0.11 Preview 1 已发布：**
+[AMD64 安装 ISO，714.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/mnOS-native-0.11-preview.1-amd64.iso)
+· [ARM64 安装 ISO，713.4 MiB](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/mnOS-native-0.11-preview.1-arm64.iso)
+· [校验和、源码和测试范围](https://github.com/zengyiqian2014-boop/mnOS/releases/tag/v0.11-native-preview.1)。
 两架构均通过图形安装、移除 ISO 后启动、APT 更新和安装、实际 Mousepad 与 Firefox
 JavaScript 绘图、键鼠输入和磁盘持久化测试。Linux 模拟默认关闭，执行
 `linux open applications` 后询问是否开启；设置可关闭并清除客体内存。

@@ -28,8 +28,8 @@ The homepage presents the original mnOS kernel and its optional Linux simulation
 environment. The independent Linux system has its own `linux.html` page and ISO
 selector. Each page's selector is fixed to its system: switching architectures or
 profiles cannot substitute the other system's installation image. The native page
-describes the v0.10 Full image's optional RV64 software guest, including APT,
-the C++ application center and Debian riscv64 Firefox ESR. It distinguishes these
+describes the v0.11 Full image's optional RV64 software guest, including APT,
+the C++ application center, 32 tool entries and Debian riscv64 Firefox ESR. It distinguishes these
 from AMD64/ARM64 Linux DEBs, which require the independent Linux Edition.
 
 Screenshots in `assets/` come from actual native and Linux desktops. The new
