@@ -152,6 +152,54 @@ Python packages and `linux-libc-dev`. APT still shows dependencies and its own
 confirmation. Header files consume disk space; they are not runtime libraries
 and do not themselves cause memory leaks. Direct `apt` retains upstream behavior.
 
+### Importing Debian packages
+
+The next source build includes a C++ package bridge, `mnos-convert`. It installs
+compatible Debian packages into this guest; it does not translate a Linux ELF
+into the original kernel's syscall ABI or change its CPU architecture.
+
+From the original desktop terminal:
+
+```text
+linux convert mousepad
+linux inspect /root/Downloads/application.deb
+linux convert /root/Downloads/application.deb
+linux open org.xfce.mousepad.desktop
+```
+
+First use retains the Linux enable/deny prompt. File paths refer to the Linux
+guest, not the original MNFS filesystem; download or copy the DEB inside the
+guest first. The Linux application center's Install dialog accepts an APT
+package name or lets the user select a guest-local DEB. Inspection/installation
+runs in a visible terminal so confirmations and failures remain readable.
+
+Inside the Linux environment:
+
+```sh
+mnos-convert inspect ./application.deb
+mnos-convert install ./application.deb
+mnos-convert apt mousepad
+mnos-convert apps mousepad
+mnos-convert open org.xfce.mousepad.desktop
+```
+
+Inspection reports package identity and architecture without running maintainer
+scripts. Import validates a private copy before APT installs it, resolves
+dependencies, preserves APT confirmation and reports installed desktop IDs.
+The copy lives in a private directory under `/var/tmp`, on the installed
+guest's disk overlay rather than its RAM-backed `/tmp`, and is removed when
+the command finishes.
+Only `riscv64`/`all` packages match this guest, including when the outer mnOS
+host is AMD64 or ARM64. APT packages come from the configured signed repositories;
+a local DEB is user-supplied code, not automatically authenticated by APT.
+Missing dependencies need network access. After successful installation the
+application list refreshes, and `linux open ID.desktop` launches the program in
+the same graphical guest. A failed install never reports conversion success.
+
+Official AMD64/ARM64 VS Code DEBs still cannot run in this RV64 guest. Repacking
+them, changing their `Architecture` field, or renaming their ELF files would not
+make their instructions or system calls compatible.
+
 Use `help` / `help -cn` in either environment. Guest root has no host account
 privileges. The host's authenticated user owns a private sparse 8 GiB
 `linux-data.img` in their MNFS home directory. Linux mounts the bundled SquashFS

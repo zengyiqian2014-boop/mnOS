@@ -30,6 +30,10 @@ jobs:
             -v "$PWD:/source:ro" -w /source/live mnos-auth-test bash tests/updates.sh
           docker run --rm --init --network none -v "$PWD:/source:ro" \
             mnos-auth-test bash /source/native/tests/gui_apps.sh
+      - name: Verify Debian imports and signed APT transactions in an isolated package database
+        run: |
+          docker run --rm --init --network none -e MNOS_PACKAGE_TEST_CONTAINER=1 \
+            -v "$PWD:/source:ro" mnos-auth-test bash /source/native/tests/package_bridge.sh
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

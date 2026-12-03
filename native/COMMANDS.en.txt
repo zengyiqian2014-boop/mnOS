@@ -11,7 +11,7 @@ Use your email service on another device; no report is sent automatically.
 Example:
 help -cn support
 
-[kernel] linux memory auto|MIB; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
+[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
 Manage Linux simulation
 Off by default; opening an app asks permission. Enter accepts; Esc cancels.
 Approval lasts for the current host login. No host root is needed.
@@ -19,12 +19,17 @@ apps lists applications, browser, file-manager, editor, desktop, terminal,
 files, processes, system, commands and packages. open applications shows
 the searchable GTK center; open desktop shows Xterm. open terminal returns
 to the Linux console. Inside Linux: mnos-gui list; mnos-gui open DESKTOP_ID;
-mnos-gui run PROGRAM [ARG...]. Install opens the real APT terminal.
+mnos-gui run PROGRAM [ARG...]. Install accepts a package name or DEB file.
 From the native terminal: linux open DESKTOP_ID.desktop launches any
 installed desktop entry, for example org.xfce.mousepad.desktop. Find IDs
 with mnos-gui list inside Linux. IDs use ASCII letters/digits, dot, dash,
 or underscore (up to 127 bytes); the guest reports missing entries.
-This does not install packages or convert incompatible binaries.
+For installation: linux convert PACKAGE or linux convert /root/app.deb.
+linux inspect /root/app.deb checks a guest-local DEB without installing.
+First use asks to enable Linux; APT keeps its dependency confirmation.
+The path belongs to Linux, not host MNFS. Download the DEB in Linux first.
+The bridge imports compatible packages; it does not translate machine code
+or Linux syscalls to the native ABI. Missing dependencies require network.
 Debian riscv64 provides real APT, DEB dependencies and graphical X11 apps.
 Inside Linux: apt update; apt install PACKAGE; apt list --installed.
 Use riscv64/all DEBs. Official AMD64/ARM64 VS Code packages do not run here.

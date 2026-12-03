@@ -83,6 +83,8 @@ jobs:
           grep -q "LINUX TOOLKIT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "LINUX DESKTOP ID LAUNCH PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "LINUX APPLICATION CENTER PAINT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          grep -q "LINUX PACKAGE BRIDGE PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          grep -q 'MNOS_IMPORT_PERSISTENCE_PASS' "native/build/desktop/guest-validation-$ARCH.log"
           grep -q "DESKTOP PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           cp "native/build/desktop/mnOS-0.4-desktop-installer-$ARCH.iso" "candidate/mnOS-native-linux-apps-preview-$ARCH.iso"
           cp native/build/guest/DEBIAN-PACKAGES.tsv "candidate/DEBIAN-PACKAGES-$ARCH.tsv"

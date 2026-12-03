@@ -40,4 +40,6 @@ for attempt in {1..100};do
 done
 kill -0 "$manager" || { cat "$work/twm.log";exit 1; }
 "$work/gui-test" "$work" "$work/mnos-gui" "$work/mnos-window-wait" || { cat "$work/server.log" "$work/twm.log";exit 1; }
+c++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$root/live/src" "-DMNOS_CONVERT_PROGRAM=\"$work/gui-package-test\"" "$root/native/tests/gui_packages.cpp" $(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 x11) -o "$work/gui-package-test"
+"$work/gui-package-test" "$work"
 printf 'GUI paint evidence: %s/appcenter-painted.ppm\n' "$work"

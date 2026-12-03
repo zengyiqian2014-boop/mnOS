@@ -22,11 +22,13 @@ int main(void) {
     strcpy(line,"linux en");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"linux enable "));
     strcpy(line,"kernel linux open sys");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"kernel linux open system "));
     strcpy(line,"linux mem");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"linux memory "));
+    strcpy(line,"linux conv");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"linux convert "));
+    strcpy(line,"linux insp");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"linux inspect "));
     strcpy(line,"kernel linux memory a");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"kernel linux memory auto "));
     out[0]=0;command_help("linux",emit);assert(strstr(out,"Off by default")&&strstr(out,"Esc cancels"));
-    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"does not install packages"));
+    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"linux convert PACKAGE")&&strstr(out,"not host MNFS"));
     out[0]=0;command_help("-cn linux",emit);assert(strstr(out,"默认关闭")&&strstr(out,"Esc 取消"));
-    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"不会安装软件"));
+    assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"linux convert 包名")&&strstr(out,"不是宿主 MNFS"));
     strcpy(line,"help -cn kernel mem");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"help -cn kernel mem"));
     out[0]=0;strcpy(line,"kernel dis");assert(command_complete(line,sizeof line,emit));assert(strstr(out,"display") && strstr(out,"disk"));
     strcpy(line,"write /disk/home/demo/k");assert(!command_complete(line,sizeof line,emit));

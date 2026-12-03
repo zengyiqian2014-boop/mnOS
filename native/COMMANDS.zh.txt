@@ -11,18 +11,22 @@ wrmfwv@163.com
 示例：
 help -cn support
 
-[kernel] linux memory auto|MIB; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
+[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
 管理 Linux 模拟
 默认关闭，打开程序时询问；Enter 确认，Esc 取消。无需宿主 root。
 授权仅限当前宿主登录。apps 列出 terminal、files、processes、system、
 commands、desktop、packages、applications、browser、file-manager、editor。
 open applications 打开可搜索的 GTK 应用中心；open desktop 打开图形终端。
 open terminal 回控制台。客体中：mnos-gui list 列应用；open 桌面ID 启动应用，
-run 程序 [参数] 启动其他图形程序。安装按钮打开真实 APT 终端。
+run 程序 [参数] 启动其他图形程序。安装按钮可输入包名或选择 DEB。
 原生终端可直接执行 linux open DESKTOP_ID.desktop 启动已安装的应用，
 例如 linux open org.xfce.mousepad.desktop；客体 mnos-gui list 列出 ID。
 ID 限 ASCII 字母、数字、点、短横线或下划线，最长 127 字节；
-客体报告未安装的条目。此命令不会安装软件或转换不兼容的二进制。
+客体报告未安装的条目。安装用 linux convert 包名 或 linux convert /root/app.deb。
+linux inspect /root/app.deb 只检查包；首次使用先询问是否开启 Linux。
+APT 保留依赖及磁盘用量确认，缺失依赖需要网络。
+路径属于 Linux 环境，不是宿主 MNFS；先在 Linux 环境下载 DEB。
+转换器导入兼容包，不改写机器指令或把 Linux 系统调用转换成原生 ABI。
 内置 Debian riscv64，支持真实 APT、DEB 依赖和 X11 图形程序。
 客体内：apt update；apt install 包名；apt list --installed。
 DEB 请选择 riscv64/all。官方 AMD64/ARM64 VS Code 包不能直接执行。

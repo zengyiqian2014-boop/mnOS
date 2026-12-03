@@ -15,7 +15,7 @@ on:
       release_tag:
         description: Native edition preview tag matching the built filenames
         required: true
-        default: v0.12-native-preview.1
+        default: v0.13-native-preview.1
       authentication_run:
         description: Successful authentication run at the same source commit
         required: true
@@ -106,6 +106,8 @@ jobs:
           if [ -n "$EXPECTED_SHA" ]; then test "$source_sha" = "$EXPECTED_SHA"; fi
           gh api "repos/$GH_REPO/actions/runs/$AUTH_RUN" > /tmp/auth.json
           jq -e --arg sha "$source_sha" --arg repo "$GH_REPO" '.head_sha == $sha and .repository.full_name == $repo and .path == ".github/workflows/authentication.yml" and .conclusion == "success"' /tmp/auth.json
+          gh api "repos/$GH_REPO/actions/runs/$AUTH_RUN/jobs" > /tmp/auth-jobs.json
+          jq -e '[.jobs[] | select(.conclusion == "success" and any(.steps[]; .name == "Verify Debian imports and signed APT transactions in an isolated package database" and .conclusion == "success"))] | length == 2' /tmp/auth-jobs.json
           [[ "$SESSION_RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GH_REPO/actions/runs/$SESSION_RUN" > /tmp/session.json
           jq -e --arg sha "$source_sha" --arg repo "$GH_REPO" '.head_sha == $sha and .repository.full_name == $repo and .path == ".github/workflows/native-timer-session.yml" and .conclusion == "success"' /tmp/session.json
@@ -116,6 +118,26 @@ jobs:
           jq -e --arg sha "$source_sha" --arg repo "$GH_REPO" '.head_sha == $sha and .repository.full_name == $repo and .path == ".github/workflows/native-process.yml" and .conclusion == "success"' /tmp/process.json
           gh api "repos/$GH_REPO/actions/runs/$PROCESS_RUN/jobs" > /tmp/process-jobs.json
           jq -e 'any(.jobs[]; .name == "process" and .conclusion == "success" and any(.steps[]; .name == "Test native x86 and ARM process lifecycle" and .conclusion == "success"))' /tmp/process-jobs.json
+          # GitHub's contents-only Actions token cannot create a release tag
+          # whose workflows differ from the default branch. Check this before
+          # downloading multi-gigabyte artifacts, without retargeting tested
+          # images to an untested commit or changing permissions.
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /tmp/native-tag.json 2>/dev/null; then
+            for depth in 1 2 3 4; do
+              if [ "$(jq -r .object.type /tmp/native-tag.json)" != tag ]; then break; fi
+              object=$(jq -er '.object.sha' /tmp/native-tag.json)
+              gh api "repos/$GH_REPO/git/tags/$object" > /tmp/native-tag.json
+            done
+            jq -e --arg sha "$source_sha" '.object.type == "commit" and .object.sha == $sha' /tmp/native-tag.json >/dev/null
+          else
+            default_branch=$(gh api "repos/$GH_REPO" --jq .default_branch)
+            gh api "repos/$GH_REPO/contents/.github/workflows?ref=$source_sha" --jq 'sort_by(.path) | map({path, sha})' > /tmp/source-workflows.json
+            gh api "repos/$GH_REPO/contents/.github/workflows?ref=$default_branch" --jq 'sort_by(.path) | map({path, sha})' > /tmp/default-workflows.json
+            if ! cmp -s /tmp/source-workflows.json /tmp/default-workflows.json; then
+              echo 'Cannot create an exact-source release tag with GITHUB_TOKEN: workflows differ from the default branch. Queue a newly tested source containing the finalized publisher, or have an authorized maintainer create the exact source tag. No image will be retargeted.' >&2
+              exit 1
+            fi
+          fi
           printf 'sha=%s\n' "$(jq -r .head_sha /tmp/source.json)" >> "$GITHUB_OUTPUT"
           printf 'run=%s\n' "$SOURCE_RUN" >> "$GITHUB_OUTPUT"
           printf 'session=%s\n' "$SESSION_RUN" >> "$GITHUB_OUTPUT"
@@ -172,12 +194,15 @@ jobs:
             grep -q "LINUX TOOLKIT PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX DESKTOP ID LAUNCH PASS $arch" "evidence/guest-validation-$arch.log"
             grep -q "LINUX APPLICATION CENTER PAINT PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q "LINUX PACKAGE BRIDGE PASS $arch" "evidence/guest-validation-$arch.log"
+            grep -q 'MNOS_IMPORT_PERSISTENCE_PASS' "evidence/guest-validation-$arch.log"
             grep -q "DESKTOP PASS $arch" "evidence/guest-validation-$arch.log"
             test -s "evidence/$arch-linux-guest-gui.ppm"
             test -s "evidence/$arch-linux-guest-consent.ppm"
             test -s "evidence/$arch-linux-guest-applications.ppm"
             test -s "evidence/$arch-linux-guest-firefox.ppm"
             test -s "evidence/$arch-linux-guest-toolkit.ppm"
+            test -s "evidence/$arch-linux-guest-import.ppm"
           done
           printf 'Authentication: https://github.com/%s/actions/runs/%s\n' "$GH_REPO" "$AUTH_RUN" >> release/PROVENANCE.txt
           grep -q '^TIMER SESSION PASS: 600 seconds' session-evidence/test.log
@@ -201,6 +226,10 @@ jobs:
           cat > /tmp/native-notes.md <<EOF
           自研 C / 汇编内核和原生 GUI，AMD64 / ARM64 图形安装 ISO。
 
+          新增 C++ Debian 软件包桥接器。原生终端 linux convert 包名 调用签名仓库中的 APT 安装，linux inspect /root/软件.deb 检查客体里的 DEB，linux convert /root/软件.deb 导入兼容包并交给 APT 解决依赖。应用中心提供包名输入和 DEB 文件选择，检查、安装、确认及错误输出在终端中显示；成功后自动刷新桌面条目，linux open ID.desktop 可启动安装的图形程序。导入先创建私有副本，验证包名与架构；本地包保留信任确认，APT 保留依赖和磁盘用量确认。路径属于 Linux 客体，不会自动复制宿主文件。
+
+          此桥接器不把 Linux 二进制改写成原生内核程序，也不转换 CPU 指令集。兼容范围仍为 riscv64/all，官方 AMD64/ARM64 VS Code DEB 仍不支持。新增双架构发布门槛实际执行 APT 安装、DEB 检查与导入、导入程序运行、桌面启动以及重启后包持久化，附带截图和日志。
+
           本次扩展原生静态 ELF 加载：多个 RX、只读和 RW/NX 段分别映射，清零 BSS，保留栈保护页，分配失败时完整回收。文件仍限 64 KiB，映像最多 127 页，另有一页栈；尚不支持动态链接或 Linux ABI。双架构进程回归实际检查较大程序执行、文件读写、只读/NX 故障隔离与内存回收，作为同源码发布门槛。
 
           新增直接在原生内核运行的 freestanding C++17 示例和双架构编译目标，使用原生系统调用；实际启动测试验证输出、退出与内存回收。仅支持不依赖外部运行库的 C++ 特性，不包含原生 libstdc++、异常、RTTI 或 Linux 标准库。
@@ -209,7 +238,7 @@ jobs:
 
           离线 ISO 内含原生系统、Linux 6.12、Debian riscv64、APT、Xorg、Xterm、twm、C++ 应用中心、Firefox ESR、Thunar、Mousepad、C++ 工具链和基础命令。安装和启动随附桌面无需下载；使用 APT 添加软件需要网络。
 
-          原生桌面用 linux open applications 打开 Linux 应用中心，自动发现和搜索已安装的桌面应用。安装按钮打开真实 APT 终端。客体内 mnos-gui list 列应用，mnos-gui open 桌面ID 启动桌面应用，mnos-gui run 程序 [参数] 运行其他程序；复用一个 X11 会话。
+          原生桌面用 linux open applications 打开 Linux 应用中心，自动发现和搜索已安装的桌面应用。安装按钮支持 APT 包名及客体 DEB 文件。客体内 mnos-gui list 列应用，mnos-gui open 桌面ID 启动桌面应用，mnos-gui run 程序 [参数] 运行其他程序；复用一个 X11 会话。
 
           内置 32 个离线工具入口，按网络、逆向分析、密码校验、编译开发和系统工具分类：包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、OpenSSL、GCC/G++、NASM、CMake、Git 和 Htop。点击图标在终端里打开该工具的真实帮助。mnos-tools list / packages / check 查看工具、对应软件包和安装状态，mnos-tools help -cn 查看中文说明；mnos-gui show network 打开网络类别。GDB 所需的 Python 库作为上游依赖保留，mnOS 新增程序由 C++ 编写。GCC 生成 riscv64 程序；NASM 生成的 x86 程序不能在当前客体直接执行。
 

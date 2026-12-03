@@ -17,6 +17,9 @@
 #include <vector>
 #include "mnos-locale.h"
 #include "toolkit.hpp"
+#ifndef MNOS_CONVERT_PROGRAM
+#define MNOS_CONVERT_PROGRAM "/usr/local/bin/mnos-convert"
+#endif
 enum Column {Icon,Name,Description,Id,Search,Category,Columns};
 static GtkWidget *window,*search_entry,*status_label,*tree,*category_combo;
 static GtkListStore *rows;
@@ -95,16 +98,21 @@ static void show() {
     gtk_widget_queue_draw(window);
 }
 static void message(const std::string &text) {gtk_label_set_text(GTK_LABEL(status_label),text.c_str());}
-static void watch_child(GPid pid,const char *name) {
-    auto *label=new std::string(name?name:"Application");
+static void watch_child(GPid pid,const char *name,bool refresh_apps=false) {
+    struct Child {std::string label;bool refresh_apps;};
+    auto *context=new Child{name?name:"Application",refresh_apps};
     g_child_watch_add(pid,[](GPid child,gint status,gpointer data){
-        auto *label=static_cast<std::string *>(data);GError *error=nullptr;
+        auto *context=static_cast<Child *>(data);GError *error=nullptr;
+        if(context->refresh_apps) {
+            refresh();
+            message(mnos_text("Package terminal closed. Application list refreshed.","软件包终端已关闭，应用列表已刷新。"));
+        }
         if(!g_spawn_check_wait_status(status,&error)) {
-            const std::string detail=*label+": "+(error?error->message:"Application failed.");
+            const std::string detail=context->label+": "+(error?error->message:"Application failed.");
             g_printerr("%s\n",detail.c_str());message(detail);show();g_clear_error(&error);
         }
-        g_spawn_close_pid(child);delete label;
-    },label);
+        g_spawn_close_pid(child);delete context;
+    },context);
 }
 static bool open_app(const std::string &id,std::string &error) {
     if(id.empty()||id.size()>255||id.find_first_of("/\\\r\n")!=std::string::npos){error="Invalid desktop ID.";return false;}
@@ -124,11 +132,11 @@ static bool open_app(const std::string &id,std::string &error) {
     }
     error="Application is not installed or has no visible desktop entry: "+id;return false;
 }
-static bool spawn(char **args,std::string &error) {
+static bool spawn(char **args,std::string &error,bool refresh_apps=false) {
     if(!args||!args[0]||!*args[0]){error="An executable is required.";return false;}
     GError *failure=nullptr;GPid pid=0;
     const bool ok=g_spawn_async(nullptr,args,nullptr,GSpawnFlags(G_SPAWN_SEARCH_PATH|G_SPAWN_DO_NOT_REAP_CHILD),nullptr,nullptr,&pid,&failure);
-    if(ok)watch_child(pid,args[0]);
+    if(ok)watch_child(pid,args[0],refresh_apps);
     if(!ok){error=failure?failure->message:"Cannot start application.";g_clear_error(&failure);}return ok;
 }
 static std::string dispatch(const std::string &command) {
@@ -220,23 +228,91 @@ static void activate_row(GtkTreeView *view,GtkTreePath *path,GtkTreeViewColumn *
     if(!open_app(id?id:"",error))message(error);
     g_free(id);
 }
-static void install_package(GtkButton *,gpointer) {
-    auto *dialog=gtk_dialog_new_with_buttons(mnos_text("Install a Linux package","安装 Linux 软件包"),GTK_WINDOW(window),GTK_DIALOG_MODAL,
-        mnos_text("Cancel","取消"),GTK_RESPONSE_CANCEL,mnos_text("Open APT terminal","打开 APT 终端"),GTK_RESPONSE_ACCEPT,nullptr);
-    auto *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));gtk_container_set_border_width(GTK_CONTAINER(box),18);
-    auto *entry=gtk_entry_new();gtk_entry_set_placeholder_text(GTK_ENTRY(entry),"firefox-esr");gtk_entry_set_max_length(GTK_ENTRY(entry),255);
-    gtk_box_pack_start(GTK_BOX(box),gtk_label_new(mnos_text("Package name (use packages for this Linux architecture)","软件包名称（使用匹配当前 Linux 架构的软件包）")),FALSE,FALSE,6);
-    gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,6);gtk_widget_show_all(dialog);
-    if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT) {
-        std::string name=gtk_entry_get_text(GTK_ENTRY(entry));bool valid=!name.empty()&&((name[0]>='a'&&name[0]<='z')||(name[0]>='0'&&name[0]<='9'));
-        for(char c:name)if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='+'||c=='-'||c=='.'||c==':'))valid=false;
-        if(valid) {
-            char *args[]={const_cast<char *>("xterm"),const_cast<char *>("-hold"),const_cast<char *>("-T"),const_cast<char *>("mnOS packages"),
-                const_cast<char *>("-e"),const_cast<char *>("/usr/local/bin/mnos-pkg"),const_cast<char *>("install"),name.data(),nullptr};
-            std::string error;if(!spawn(args,error))message(error);
-        } else message(mnos_text("Enter one package name; options and paths are not accepted.","请输入一个软件包名，不接受选项或路径。"));
+struct PackageDialog {GtkWidget *dialog,*source,*stack,*entry,*file,*detail;};
+static constexpr int inspect_package_response=1;
+static bool local_package(const PackageDialog &ui) {
+    const auto *source=gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui.source));
+    return source&&!strcmp(source,"file");
+}
+static bool package_target(const PackageDialog &ui,std::string &target,std::string &error) {
+    if(local_package(ui)) {
+        gchar *filename=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(ui.file));
+        target=filename?filename:"";g_free(filename);
+        if(target.empty()) {error=mnos_text("Choose a .deb file from the Linux guest.","请选择 Linux 客体中的 .deb 文件。");return false;}
+        struct stat st{};
+        const bool control=std::any_of(target.begin(),target.end(),[](unsigned char c){return c<32||c==127;});
+        if(!g_path_is_absolute(target.c_str())||control||target.size()<4||target.compare(target.size()-4,4,".deb")||
+           lstat(target.c_str(),&st)||!S_ISREG(st.st_mode)||access(target.c_str(),R_OK)) {
+            error=mnos_text("Choose a readable regular .deb file; symbolic links are not accepted.","请选择可读取的普通 .deb 文件，不接受符号链接。");return false;
+        }
+    } else {
+        target=gtk_entry_get_text(GTK_ENTRY(ui.entry));
+        const auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='0'&&c<='9');};
+        bool valid=target.size()>=2&&target.size()<=255&&alpha(target[0])&&target.back()!='-';
+        for(char c:target)if(!alpha(c)&&c!='+'&&c!='-'&&c!='.')valid=false;
+        if(!valid) {error=mnos_text("Enter one APT package name, for example firefox-esr.","请输入一个 APT 软件包名称，例如 firefox-esr。");return false;}
     }
-    gtk_widget_destroy(dialog);
+    return true;
+}
+static void update_package_dialog(PackageDialog &ui) {
+    const bool file=local_package(ui);
+    gtk_stack_set_visible_child_name(GTK_STACK(ui.stack),file?"file":"apt");
+    std::string target,error;const bool valid=package_target(ui,target,error);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui.dialog),GTK_RESPONSE_ACCEPT,valid);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(ui.dialog),inspect_package_response,file&&valid);
+    gtk_label_set_text(GTK_LABEL(ui.detail),valid?mnos_text(
+        "Package details, architecture checks, and installation confirmations appear in the terminal.",
+        "软件包详情、架构检查和安装确认将在终端中显示。"):error.c_str());
+}
+static bool launch_package(const char *action,std::string &target,std::string &error) {
+    // Each field remains one argv entry, including guest filenames with spaces
+    // or shell punctuation. No shell parses package names or file paths.
+    char *args[]={const_cast<char *>("/usr/bin/xterm"),const_cast<char *>("-hold"),const_cast<char *>("-T"),const_cast<char *>("mnOS packages"),
+        const_cast<char *>("-e"),const_cast<char *>(MNOS_CONVERT_PROGRAM),const_cast<char *>(action),target.data(),nullptr};
+    if(!spawn(args,error,true))return false;
+    message(mnos_text("Package terminal opened. Follow its prompts; close it after reviewing the result.",
+        "软件包终端已打开，请按提示操作；查看结果后关闭终端。"));return true;
+}
+static void install_package(GtkButton *,gpointer) {
+    PackageDialog ui{};
+    ui.dialog=gtk_dialog_new_with_buttons(mnos_text("Install Linux software","安装 Linux 软件"),GTK_WINDOW(window),GTK_DIALOG_MODAL,
+        mnos_text("Cancel","取消"),GTK_RESPONSE_CANCEL,mnos_text("Inspect package","检查软件包"),inspect_package_response,
+        mnos_text("Install","安装"),GTK_RESPONSE_ACCEPT,nullptr);
+    gtk_window_set_default_size(GTK_WINDOW(ui.dialog),560,-1);gtk_widget_set_name(ui.dialog,"package-dialog");
+    auto *box=gtk_dialog_get_content_area(GTK_DIALOG(ui.dialog));gtk_container_set_border_width(GTK_CONTAINER(box),18);gtk_box_set_spacing(GTK_BOX(box),12);
+    auto *explanation=gtk_label_new(mnos_text("Install applications inside the Linux guest. Local files must already be in its filesystem.",
+        "在 Linux 客体中安装应用。本地软件包必须已经位于客体文件系统中。"));
+    gtk_label_set_line_wrap(GTK_LABEL(explanation),TRUE);gtk_label_set_xalign(GTK_LABEL(explanation),0);gtk_label_set_max_width_chars(GTK_LABEL(explanation),64);
+    gtk_box_pack_start(GTK_BOX(box),explanation,FALSE,FALSE,0);
+    ui.source=gtk_combo_box_text_new();gtk_widget_set_name(ui.source,"package-source");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.source),"apt",mnos_text("APT package name","APT 软件包名称"));
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.source),"file",mnos_text("Local .deb file (Linux guest)","本地 .deb 文件（Linux 客体）"));
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.source),"apt");gtk_box_pack_start(GTK_BOX(box),ui.source,FALSE,FALSE,0);
+    ui.stack=gtk_stack_new();gtk_box_pack_start(GTK_BOX(box),ui.stack,FALSE,FALSE,0);
+    ui.entry=gtk_entry_new();gtk_widget_set_name(ui.entry,"package-name");gtk_entry_set_placeholder_text(GTK_ENTRY(ui.entry),"firefox-esr");gtk_entry_set_max_length(GTK_ENTRY(ui.entry),255);
+    gtk_stack_add_named(GTK_STACK(ui.stack),ui.entry,"apt");
+    ui.file=gtk_file_chooser_button_new(mnos_text("Choose a Linux guest .deb file","选择 Linux 客体中的 .deb 文件"),GTK_FILE_CHOOSER_ACTION_OPEN);
+    gtk_widget_set_name(ui.file,"package-file");gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(ui.file),TRUE);
+    auto *filter=gtk_file_filter_new();gtk_file_filter_set_name(filter,mnos_text("Debian packages (*.deb)","Debian 软件包 (*.deb)"));gtk_file_filter_add_pattern(filter,"*.deb");
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(ui.file),filter);gtk_stack_add_named(GTK_STACK(ui.stack),ui.file,"file");
+    ui.detail=gtk_label_new("");gtk_widget_set_name(ui.detail,"package-detail");gtk_label_set_line_wrap(GTK_LABEL(ui.detail),TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui.detail),0);gtk_label_set_max_width_chars(GTK_LABEL(ui.detail),64);gtk_box_pack_start(GTK_BOX(box),ui.detail,FALSE,FALSE,0);
+    g_signal_connect(ui.source,"changed",G_CALLBACK(+[](GtkComboBox *,gpointer data){update_package_dialog(*static_cast<PackageDialog *>(data));}),&ui);
+    g_signal_connect(ui.entry,"changed",G_CALLBACK(+[](GtkEditable *,gpointer data){update_package_dialog(*static_cast<PackageDialog *>(data));}),&ui);
+    g_signal_connect(ui.file,"selection-changed",G_CALLBACK(+[](GtkFileChooser *,gpointer data){update_package_dialog(*static_cast<PackageDialog *>(data));}),&ui);
+    gtk_widget_show_all(ui.dialog);update_package_dialog(ui);gtk_widget_grab_focus(ui.entry);
+    for(;;) {
+        const auto response=gtk_dialog_run(GTK_DIALOG(ui.dialog));
+        if(response!=GTK_RESPONSE_ACCEPT&&response!=inspect_package_response)break;
+        std::string target,error;
+        if(!package_target(ui,target,error)||(response==inspect_package_response&&!local_package(ui))) {
+            update_package_dialog(ui);continue;
+        }
+        const char *action=response==inspect_package_response?"inspect":local_package(ui)?"install":"apt";
+        if(!launch_package(action,target,error)) {gtk_label_set_text(GTK_LABEL(ui.detail),error.c_str());continue;}
+        break;
+    }
+    gtk_widget_destroy(ui.dialog);
 }
 int main(int argc,char **argv) {
     if(argc!=2||strcmp(argv[1],"--serve")){g_printerr("Usage: mnos-apps --serve (started by the Linux desktop session)\n");return 2;}

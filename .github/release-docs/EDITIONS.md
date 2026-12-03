@@ -24,6 +24,15 @@ You can also run `linux open org.xfce.mousepad.desktop` from the native terminal
 Use `mnos-gui list` inside Linux to find other installed desktop IDs. This starts
 an installed application; it does not install a package or convert its CPU ABI.
 
+To install, use `linux convert PACKAGE` or `linux convert /root/app.deb`.
+`linux inspect /root/app.deb` checks a DEB without installing it. Paths belong
+to the Linux guest; first download the file inside Linux. The application
+center's Install dialog also accepts package names and guest-local DEBs.
+The C++ `mnos-convert` bridge checks architecture, installs with APT dependency
+resolution and lists the installed desktop IDs. Local files keep a trust
+confirmation and APT keeps its transaction confirmation. This is package import
+into the guest, not machine-code or syscall translation to the original ABI.
+
 In the Linux terminal:
 
 ```sh
@@ -36,6 +45,9 @@ mnos-tools help nmap
 mnos-gui open firefox-esr.desktop
 apt update
 apt install PACKAGE
+mnos-convert inspect ./app.deb
+mnos-convert install ./app.deb
+mnos-convert apps PACKAGE
 apt list --installed
 ```
 

@@ -114,7 +114,8 @@ int main(void){
     assert(!linux_guest_confirm(true,out));
 
     /* All off -> start routes require consent, including restart and enable. */
-    const char *routes[]={"linux start","linux enable","linux restart","linux open system","linux open applications","linux open browser","linux open file-manager","linux open editor"};
+    const char *routes[]={"linux start","linux enable","linux restart","linux open system","linux open applications","linux open browser","linux open file-manager","linux open editor",
+        "linux convert nmap","linux convert ./local package.deb","linux inspect ./local package.deb"};
     for(unsigned i=0;i<ARRAY_SIZE(routes);i++){
         assert(linux_guest_command(routes[i],out));assert(linux_guest_prompting());
         pump_guest();assert(!allocations&&!boots);linux_guest_command("linux disable",out);off();
@@ -201,6 +202,80 @@ int main(void){
     assert(linux_guest_open("files",out));assert(linux_guest_confirm(true,out));pump_guest();
     assert(!strcmp(received,"ls -la /\n"));linux_guest_clear();off();wiped();
 
+    /* Native package requests are literal guest commands. They do not add a
+     * native DEB/ELF loader or bypass optional guest startup consent. */
+    const char *invalid_packages[]={"linux convert ","linux convert -y","linux convert Foo",
+        "linux convert a","linux convert curl;id","linux convert curl nmap",
+        "linux inspect curl","linux convert ./bad\n.deb","linux convert ./bad\r.deb",
+        "linux convert ./bad\t.deb","linux convert ./bad\177.deb"};
+    before=boots;
+    for(unsigned i=0;i<ARRAY_SIZE(invalid_packages);i++) {
+        assert(linux_guest_command(invalid_packages[i],out));off();assert(boots==before);
+    }
+    char oversized[280];memcpy(oversized,"linux convert ./",16);
+    memset(oversized+16,'\'',70);memcpy(oversized+86,".deb",5);
+    assert(linux_guest_command(oversized,out));off();assert(boots==before);
+    signed_in=false;assert(linux_guest_command("linux convert curl",out));off();signed_in=true;
+    assert(linux_guest_command("linux convert nmap",out));assert(linux_guest_prompting());
+    assert(!strcmp(linux_guest_requested_app(),"nmap"));
+    assert(linux_guest_command("linux convert curl",out));
+    assert(!strcmp(linux_guest_requested_app(),"nmap"));pump_guest();assert(boots==before);
+    assert(linux_guest_confirm(true,out));assert(!linux_guest_graphical());
+    assert(linux_guest_command("linux convert curl",out));pump_guest();
+    assert(!strcmp(received,"mnos-convert apt 'nmap'\n"));
+    len=received_len;
+    assert(linux_guest_command("linux inspect ./local package.deb",out));pump_guest();
+    assert(!strcmp(received+len,"mnos-convert inspect './local package.deb'\n"));
+    len=received_len;
+    assert(linux_guest_command("linux convert ./a'$(id);x.deb",out));pump_guest();
+    assert(!strcmp(received+len,"mnos-convert install './a'\\''$(id);x.deb'\n"));
+    len=received_len;
+    assert(linux_guest_command("linux convert ./软件 包'测试.deb",out));pump_guest();
+    assert(!strcmp(received+len,"mnos-convert install './软件 包'\\''测试.deb'\n"));
+    len=received_len;
+    assert(linux_guest_command("linux inspect ./软件 包.deb",out));pump_guest();
+    assert(!strcmp(received+len,"mnos-convert inspect './软件 包.deb'\n"));
+    len=received_len;
+    const unsigned char *typed=(const unsigned char *)"echo 软件\r";
+    for(;*typed;typed++)linux_guest_key(*typed);
+    pump_guest();assert(!strcmp(received+len,"echo 软件\n"));
+
+    /* A partially typed command must not be merged with package installation,
+     * and a queued package must not block input to an interactive command. */
+    len=received_len;linux_guest_key('x');
+    assert(linux_guest_command("linux convert curl",out));pump_guest();
+    assert(!strcmp(received+len,"x"));
+    assert(linux_guest_command("linux inspect ./a.deb",out));pump_guest();
+    assert(!strcmp(received+len,"x"));
+    linux_guest_key('\n');pump_guest();
+    len=received_len;
+    assert(linux_guest_command("linux convert curl",out));pump_guest();
+    assert(!strcmp(received+len,"mnos-convert apt 'curl'\n"));
+    linux_guest_clear();off();wiped();
+    assert(linux_guest_command("linux convert curl",out));uid++;
+    assert(!linux_guest_confirm(true,out));off();wiped();
+    assert(linux_guest_command("linux inspect ./a.deb",out));
+    assert(!linux_guest_confirm(false,out));off();
+    assert(linux_guest_open("files",out)&&linux_guest_confirm(true,out));pump_guest();
+    assert(!strcmp(received,"ls -la /\n"));linux_guest_clear();off();wiped();
+    assert(linux_guest_command("linux convert curl",out));copy_failure=true;
+    assert(!linux_guest_confirm(true,out));off();wiped();copy_failure=false;
+    assert(linux_guest_open("files",out)&&linux_guest_confirm(true,out));pump_guest();
+    assert(!strcmp(received,"ls -la /\n"));linux_guest_clear();off();wiped();
+
+    /* The longest admitted command consumes exactly 255 UART bytes including
+     * its newline; a one-byte longer request fails before any guest starts. */
+    const char *install_prefix="mnos-convert install '";
+    size_t target_length=254-strlen(install_prefix)-1;
+    char maximum[256];memcpy(maximum,"linux convert ",14);
+    memset(maximum+14,'a',target_length);memcpy(maximum+14+target_length-4,".deb",5);
+    assert(linux_guest_command(maximum,out)&&linux_guest_prompting());
+    assert(linux_guest_confirm(true,out));pump_guest();
+    assert(received_len==255&&received[254]=='\n');
+    linux_guest_clear();off();wiped();
+    memset(maximum+14,'a',target_length+1);memcpy(maximum+14+target_length-3,".deb",5);
+    before=boots;assert(linux_guest_command(maximum,out));off();assert(boots==before);
+
     linux_guest_command("linux memory 512",out);request();assert(!linux_guest_confirm(true,out));off();wiped();
     linux_guest_command("linux memory 128",out);request();assert(linux_guest_confirm(true,out));linux_guest_clear();wiped();
     linux_guest_command("linux memory 18446744073709551615",out);request();assert(linux_guest_confirm(true,out));linux_guest_clear();wiped();
@@ -210,5 +285,5 @@ int main(void){
     before=live_pages;linux_guest_tick();off();wiped();
     assert(available==(32u*1024u*1024u)/PAGE+before);
     assert(strstr(linux_guest_status(),"memory exhausted"));available=saved+before;
-    puts("Linux simulation desktop-ID launch, consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
+    puts("Linux simulation desktop-ID/package bridge, literal arguments, busy-shell rejection, consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
 }

@@ -27,6 +27,7 @@ static unsigned requested_app, prompt_match;
 static uint64_t host_tick;
 static const char *queued_command;
 static char desktop_id[128], desktop_command[256];
+static char package_target[256], package_command[256];
 #define GUI_COMMAND(command) "(" command " > /tmp/mnos-gui.log 2>&1 || tail -n 8 /tmp/mnos-gui.log) &"
 static const struct { const char *id, *name, *command; bool graphical; } apps[] = {
     {"terminal", "Linux 终端", NULL, false},
@@ -42,6 +43,8 @@ static const struct { const char *id, *name, *command; bool graphical; } apps[] 
     {"editor", "Linux 图形编辑器", GUI_COMMAND("mnos-gui open org.xfce.mousepad.desktop"), true}
 };
 #undef GUI_COMMAND
+#define DESKTOP_REQUEST ARRAY_SIZE(apps)
+#define PACKAGE_REQUEST (ARRAY_SIZE(apps)+1)
 static bool installed_desktop_id(const char *id) {
     size_t n=strlen(id);
     if(n<=8||n>=sizeof desktop_id||strcmp(id+n-8,".desktop"))return false;
@@ -64,6 +67,20 @@ static void select_desktop(const char *id) {
     memcpy(desktop_command+offset,id,n);offset+=n;
     memcpy(desktop_command+offset,suffix,sizeof suffix);
 }
+static bool package_name(const char *target) {
+    size_t n=strlen(target);
+    if(n<2)return false;
+    for(size_t i=0;i<n;i++) {
+        unsigned char c=(unsigned char)target[i];
+        bool alnum=(c>='a'&&c<='z')||(c>='0'&&c<='9');
+        if(!alnum&&(i==0||(c!='+'&&c!='-'&&c!='.')))return false;
+    }
+    return true;
+}
+/* There is no shared native/Linux pathname namespace. This constructs one
+ * literal guest argument; package validation and APT transactions stay inside
+ * the guest. No ELF rewriting or privileged native filesystem access occurs. */
+static bool package_request(const char *target,bool inspect,void (*out)(const char *));
 static bool disk_read(void *context,uint64_t offset,void *out,size_t n) {
     (void)context;size_t got=0;uint64_t before=usb_millis();
     bool ok=!mnfs_read(storage.volume,storage.path,offset,out,n,&got)&&got==n;
@@ -191,7 +208,8 @@ static void graphical_key(unsigned char c) {
 static void console_key(unsigned char c) {
     if(!running||paused||queued_command||!auth_logged_in()||owner!=auth_uid())return;
     if(c=='\r')c='\n';
-    if(c>=128)return;
+    /* Linux's UART terminal accepts UTF-8 bytes. Do not drop continuation
+     * bytes from literal package paths or pasted text. */
     shell_ready=false;
     unsigned next=(key_write+1)%sizeof keys;
     if(next!=key_read){keys[key_write]=c;key_write=next;}
@@ -204,6 +222,7 @@ void linux_guest_clear(void) {
     running=paused=confirming=shell_ready=false;key_read=key_write=prompt_match=0;
     queued_command=NULL;requested_app=0;owner=UINT32_MAX;
     memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
+    memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
     memset(keys,0,sizeof keys);memset(screen,0,sizeof screen);line_count=1;column=used=escape=utf_count=utf_need=0;
     /* Return every private page to the host after wiping it, including the
      * sparse page tables. Stopping a guest no longer retains a 64 MiB buffer. */
@@ -220,7 +239,8 @@ static bool session(void) {
 }
 bool linux_guest_enabled(void){session();return running;}
 bool linux_guest_prompting(void){session();return confirming;}
-const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps)?apps[requested_app].name:desktop_id;}
+const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps)?apps[requested_app].name:
+    requested_app==DESKTOP_REQUEST?desktop_id:package_target;}
 static bool start(void (*out)(const char *)) {
     size_t image_size=(size_t)(linux_image_end-linux_image_start);
     size_t dtb_size=(size_t)(linux_dtb_end-linux_dtb_start);
@@ -257,9 +277,48 @@ static bool start(void (*out)(const char *)) {
     log_write("LINUX GUEST: start / original mnOS host / " MNOS_ARCH "\n");return true;
 }
 static void queue_app(unsigned app,void (*out)(const char *)) {
-    graphical=app<ARRAY_SIZE(apps)?apps[app].graphical:true;
-    queued_command=app<ARRAY_SIZE(apps)?apps[app].command:desktop_command;
+    graphical=app<ARRAY_SIZE(apps)?apps[app].graphical:app==DESKTOP_REQUEST;
+    queued_command=app<ARRAY_SIZE(apps)?apps[app].command:
+        app==DESKTOP_REQUEST?desktop_command:package_command;
     if(queued_command)out("Linux app queued; waiting for the guest shell.");
+}
+static bool package_request(const char *target,bool inspect,void (*out)(const char *)) {
+    if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    size_t n=strlen(target);
+    bool archive=n>4&&!strcmp(target+n-4,".deb");
+    if(!n||n>=sizeof package_target||(!archive&&(inspect||!package_name(target)))) {
+        out("Usage: linux convert PACKAGE|FILE.deb; linux inspect FILE.deb");
+        out("FILE.deb is a path inside your Linux guest, not the native filesystem.");return false;
+    }
+    char command[sizeof package_command];
+    const char *prefix=inspect?"mnos-convert inspect '":archive?"mnos-convert install '":"mnos-convert apt '";
+    size_t at=strlen(prefix);memcpy(command,prefix,at);
+    for(size_t i=0;i<n;i++) {
+        unsigned char c=(unsigned char)target[i];
+        if(c<32||c==127){out("Linux package arguments must not contain ASCII control bytes.");return false;}
+        const char *escaped=c=='\''?"'\\''":target+i;
+        size_t length=c=='\''?4:1;
+        /* Reserve the closing quote and UART newline; never truncate input. */
+        if(at+length+1>sizeof command-2){out("Linux package request is too long; nothing was sent.");return false;}
+        memcpy(command+at,escaped,length);at+=length;
+    }
+    command[at++]='\'';command[at]=0;
+    if(confirming){out("Confirm or cancel the current Linux simulation request first.");return false;}
+    if(running&&(queued_command||!shell_ready||key_read!=key_write)) {
+        out("Linux shell is busy. Finish or cancel its current command before a package request.");return false;
+    }
+    memcpy(package_target,target,n+1);memcpy(package_command,command,at+1);
+    out("Package handling runs inside Linux. It does not convert Linux binaries to native mnOS programs.");
+    if(running) {
+        paused=false;state="Running / Linux in original RV64 interpreter";
+        queue_app(PACKAGE_REQUEST,out);return true;
+    }
+    owner=auth_uid();requested_app=PACKAGE_REQUEST;confirming=true;
+    state="Disabled / awaiting your confirmation";
+    out("是否开启 Linux 模拟？ / Enable Linux simulation?");
+    out(package_command);
+    out("Enter: enable and open / Esc: cancel. Installation keeps its own confirmation inside Linux.");
+    log_write("LINUX SIMULATION: confirmation requested\n");return true;
 }
 bool linux_guest_open(const char *app,void (*out)(const char *)) {
     if(!session()){out("Sign in to manage your Linux guest.");return false;}
@@ -284,15 +343,25 @@ bool linux_guest_open(const char *app,void (*out)(const char *)) {
 }
 bool linux_guest_confirm(bool enable,void (*out)(const char *)) {
     if(!session()||!confirming)return false;
-    unsigned app=requested_app;char selected[sizeof desktop_id];
-    if(app==ARRAY_SIZE(apps))memcpy(selected,desktop_id,sizeof selected);
+    unsigned app=requested_app;char selected[sizeof package_target],command[sizeof package_command];
+    if(app==DESKTOP_REQUEST)memcpy(selected,desktop_id,sizeof desktop_id);
+    else if(app==PACKAGE_REQUEST){memcpy(selected,package_target,sizeof selected);memcpy(command,package_command,sizeof command);}
     confirming=false;
     if(!enable){state="Disabled / Linux simulation request cancelled";requested_app=0;
         memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
+        memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
         out(state);log_write("LINUX SIMULATION: cancelled\n");return false;}
     state="Disabled / Linux simulation has not started";
-    if(!start(out))return false;
-    if(app==ARRAY_SIZE(apps))select_desktop(selected);
+    if(!start(out)) {
+        /* Missing/invalid bundled payloads can fail before start() reaches
+         * linux_guest_clear(); never retain a cancelled transaction target. */
+        requested_app=0;
+        memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
+        memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
+        return false;
+    }
+    if(app==DESKTOP_REQUEST)select_desktop(selected);
+    else if(app==PACKAGE_REQUEST){memcpy(package_target,selected,sizeof selected);memcpy(package_command,command,sizeof command);}
     queue_app(app,out);return true;
 }
 bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
@@ -323,6 +392,8 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     else if(!strcmp(p,"apps")){for(unsigned i=0;i<ARRAY_SIZE(apps);i++){out(apps[i].id);out(apps[i].name);}
         out("More installed apps: linux open DESKTOP_ID.desktop. Find IDs inside Linux with mnos-gui list.");}
     else if(!strncmp(p,"open ",5)){linux_guest_open(p+5,out);}
+    else if(!strncmp(p,"convert ",8)){package_request(p+8,false,out);}
+    else if(!strncmp(p,"inspect ",8)){package_request(p+8,true,out);}
     else if(!strcmp(p,"start")||!strcmp(p,"enable")){linux_guest_open("terminal",out);}
     else if(!strcmp(p,"restart")){if(running)start(out);else linux_guest_open("terminal",out);}
     else if(!strcmp(p,"pause")){if(running){paused=true;state="Paused / guest RAM retained";}out(state);}
@@ -333,7 +404,7 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
         else if(queued_command)out("Wait for the queued Linux app before sending another command.");
         else if(strlen(p+5)+1>=sizeof keys-(key_write+sizeof keys-key_read)%sizeof keys)out("Linux input is too long; it was not sent.");
         else {for(p+=5;*p;p++)console_key((unsigned char)*p);console_key('\n');}}
-    else out("Usage: linux memory auto|MIB; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND");
+    else out("Usage: linux memory auto|MIB; linux convert TARGET|inspect FILE.deb; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND");
     return true;
 }
 void linux_guest_tick(void) {

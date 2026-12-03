@@ -660,10 +660,44 @@ int main(int argc, char **argv) {
                 std::cout<<"APT update elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-apt_started).count()<<std::endl;
                 apt_started=Clock::now();
                 std::cout<<"APT install started "<<arch<<std::endl;
-                vm.command("linux send apt-get -q install -y x11-utils && echo MNOS_APT_INSTALL_PASS", "\r\nMNOS_APT_INSTALL_PASS\r\n",3600);
+                vm.command("linux send printf 'y\\n' | mnos-convert apt x11-utils && echo MNOS_APT_INSTALL_PASS", "\r\nMNOS_APT_INSTALL_PASS\r\n",3600);
                 vm.wait("linux-guest# ", vm.output.rfind("MNOS_APT_INSTALL_PASS"));
                 std::cout<<"APT install elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-apt_started).count()<<std::endl;
                 vm.command("linux send DISPLAY=:0 xdpyinfo > /root/x11-info && echo MNOS_INSTALLED_X11_PASS","\r\nMNOS_INSTALLED_X11_PASS\r\n");
+                // Build an actual Debian archive inside the interpreted guest.
+                // Its executable was compiled and executed above, not replaced
+                // by a host fixture or a repackaged incompatible binary.
+                vm.command("linux send mkdir -p /root/import-probe/DEBIAN /root/import-probe/usr/bin /root/import-probe/usr/share/applications && cp /root/tool-probe /root/import-probe/usr/bin/mnos-import-probe && echo MNOS_IMPORT_FILES_READY","\r\nMNOS_IMPORT_FILES_READY\r\n");
+                vm.command("linux send printf '%s\\n' 'Package: mnos-import-probe' 'Version: 1.0' 'Architecture: riscv64' > /root/import-probe/DEBIAN/control && echo MNOS_IMPORT_CONTROL_BASE","\r\nMNOS_IMPORT_CONTROL_BASE\r\n");
+                vm.command("linux send printf '%s\\n' 'Maintainer: mnOS tests <test@example.invalid>' 'Depends: libc6, xterm' 'Description: Linux import test' >> /root/import-probe/DEBIAN/control && echo MNOS_IMPORT_CONTROL_READY","\r\nMNOS_IMPORT_CONTROL_READY\r\n");
+                // A held xterm can remain mapped after its command fails. This
+                // test-only package launcher records success only after the
+                // installed, guest-compiled executable actually returns zero.
+                vm.command("linux send printf '%s\\n' '#!/bin/sh' '/usr/bin/mnos-import-probe && echo MNOS_IMPORT_GUI_EXECUTED > /root/import-gui-result' > /root/import-probe/usr/bin/mnos-import-launch && echo MNOS_IMPORT_LAUNCHER_WRITTEN","\r\nMNOS_IMPORT_LAUNCHER_WRITTEN\r\n");
+                vm.command("linux send chmod 755 /root/import-probe/usr/bin/mnos-import-launch && echo MNOS_IMPORT_LAUNCHER_READY","\r\nMNOS_IMPORT_LAUNCHER_READY\r\n");
+                vm.command("linux send printf '%s\\n' '[Desktop Entry]' 'Type=Application' 'Name=mnOS imported package' > /root/import-probe/usr/share/applications/mnos-import-probe.desktop && echo MNOS_IMPORT_DESKTOP_BASE","\r\nMNOS_IMPORT_DESKTOP_BASE\r\n");
+                vm.command("linux send printf '%s\\n' 'Exec=xterm -hold -title mnOS-import-probe -e /usr/bin/mnos-import-launch' 'Terminal=false' 'Categories=Utility;' >> /root/import-probe/usr/share/applications/mnos-import-probe.desktop && echo MNOS_IMPORT_DESKTOP_READY","\r\nMNOS_IMPORT_DESKTOP_READY\r\n");
+                vm.command("linux send dpkg-deb --build --root-owner-group /root/import-probe /root/import-probe.deb && echo MNOS_IMPORT_ARCHIVE_READY","\r\nMNOS_IMPORT_ARCHIVE_READY\r\n",600);
+                vm.wait("linux-guest# ",vm.output.rfind("MNOS_IMPORT_ARCHIVE_READY"));
+                const auto inspection=vm.output.size();
+                vm.command("linux inspect /root/import-probe.deb","LINUX SIMULATION: app sent to guest shell");
+                vm.wait("\r\nMNOS-CONVERT INSPECT PASS\r\n",inspection,600);
+                vm.wait("linux-guest# ",vm.output.rfind("MNOS-CONVERT INSPECT PASS"));
+                vm.page_key("f5",4);
+                vm.command("linux send printf 'y\\ny\\n' | mnos-convert install /root/import-probe.deb && echo MNOS_DEB_IMPORT_PASS","\r\nMNOS_DEB_IMPORT_PASS\r\n",1800);
+                const auto imported=vm.output.size();
+                vm.command("linux send /usr/bin/mnos-import-probe && mnos-convert apps mnos-import-probe > /root/import-apps && grep -Fxq mnos-import-probe.desktop /root/import-apps && echo MNOS_IMPORTED_APP_READY","\r\nMNOS_CPP_RESULT=42\r\n",180);
+                vm.wait("\r\nMNOS_IMPORTED_APP_READY\r\n",imported,180);
+                vm.command("linux send rm -f /root/import-gui-result && echo MNOS_IMPORT_GUI_RESET","\r\nMNOS_IMPORT_GUI_RESET\r\n");
+                vm.command("linux open mnos-import-probe.desktop","LINUX SIMULATION: app sent to guest shell");
+                vm.page_key("f5",4);
+                vm.command("linux send wait_gui mnOS-import-probe","\r\nMNOS_WINDOW_PASS\r\n",600);
+                vm.command("linux send for i in $(seq 1 120); do grep -Fxq MNOS_IMPORT_GUI_EXECUTED /root/import-gui-result 2>/dev/null && { echo MNOS_IMPORT_GUI_EXEC_PASS; break; }; sleep 1; done","\r\nMNOS_IMPORT_GUI_EXEC_PASS\r\n",600);
+                vm.command("linux resume","UI: page 7");
+                vm.screenshot(build/(arch+"-linux-guest-import.ppm"));
+                vm.page_key("f5",4);
+                vm.command("linux send DISPLAY=:0 xdotool search --name '^mnOS-import-probe$' windowclose && echo MNOS_IMPORT_WINDOW_CLOSED","\r\nMNOS_IMPORT_WINDOW_CLOSED\r\n");
+                std::cout<<"LINUX PACKAGE BRIDGE PASS "<<arch<<": APT transaction, DEB inspection/import, installed binary and desktop launch"<<std::endl;
                 vm.command("linux stats","Counters cover this guest session");
                 vm.command("linux pause","Paused / guest RAM retained");
                 vm.command("system memory","Free physical pages");
@@ -676,6 +710,9 @@ int main(int argc, char **argv) {
                 vm.guest_command("sha256sum -c /root/bulk-check.sha256 && echo MNOS_BULK_REBOOT_PASS", "\r\nMNOS_BULK_REBOOT_PASS\r\n");
                 vm.guest_command("cat /root/native-test", "\r\nPERSISTED\r\n");
                 vm.guest_command("test \"$(dpkg-query -W -f='${db:Status-Status}' x11-utils)\" = installed && echo MNOS_PACKAGE_PERSISTENCE_PASS", "\r\nMNOS_PACKAGE_PERSISTENCE_PASS\r\n");
+                const auto imported_reboot=vm.output.size();
+                vm.guest_command("/usr/bin/mnos-import-probe && test \"$(dpkg-query -W -f='${db:Status-Status}' mnos-import-probe)\" = installed && echo MNOS_IMPORT_PERSISTENCE_PASS", "\r\nMNOS_IMPORT_PERSISTENCE_PASS\r\n");
+                vm.wait("\r\nMNOS_CPP_RESULT=42\r\n",imported_reboot,180);
                 vm.command("test -f /root/guiinput && echo MNOS_PERSISTENCE_PASS","\r\nMNOS_PERSISTENCE_PASS\r\n");
                 vm.command("poweroff","LINUX GUEST: stopped");
                 vm.page_key("f5",4);

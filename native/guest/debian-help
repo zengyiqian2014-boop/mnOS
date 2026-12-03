@@ -7,6 +7,11 @@ mnOS Linux 环境（Debian riscv64）
   apt search 关键词          搜索软件包。
   apt install 包名           下载并安装软件及其依赖。
   mnos-pkg install 包名      调用 APT；指定 Python 或 linux-libc-dev 时额外确认。
+  mnos-convert inspect 文件.deb  检查包名、版本、架构；不安装，不执行包脚本。
+  mnos-convert install 文件.deb  导入兼容 DEB，由 APT 安装并解决依赖。
+  mnos-convert apt 包名      从配置的签名 APT 仓库安装软件。
+  mnos-convert apps 包名     列出此包安装的桌面启动条目。
+  mnos-convert open 桌面ID   在 Linux 图形会话中打开已安装的应用。
   apt remove 包名            卸载软件，保留配置。
   apt list --installed       查看已安装的软件包。
   dpkg -i 文件.deb           安装 riscv64 或 all 架构的 DEB；缺依赖时用 apt -f install。
@@ -30,7 +35,13 @@ mnOS Linux 环境（Debian riscv64）
 普通 Linux 命令直接在本终端执行，例如 ls、cp、mv、cat、ps、ip、df。
 程序的完整参数请用 程序 --help；APT 帮助用 apt --help。
 应用中心读取可见的 .desktop 条目，安装后自动更新；没有条目的程序可用 run。
-安装按钮打开真实 APT 终端，并保留依赖及磁盘用量确认。
+安装按钮可输入 APT 包名，或选择 Linux 环境里的 DEB 文件。检查和安装
+在可见终端中执行，保留错误输出、依赖及磁盘用量确认。安装完成后刷新应用列表。
+原生终端可用 linux convert 包名 或 linux convert /root/软件.deb；
+linux inspect /root/软件.deb 只检查。Linux 未开启时会先询问是否启用。
+路径属于 Linux 环境，不是宿主 MNFS；请先在 Linux 环境下载 DEB。
+转换器负责导入与安装，不会改写指令集或 Linux 系统调用。只接受 riscv64/all；
+AMD64/ARM64 二进制不会自动转为原生程序。运行仍由内置 Linux 环境提供。
 离线工具包括 Nmap、Netcat、Socat、Tcpdump、GDB、Strace、Binutils、
 OpenSSL、GCC/G++、NASM、CMake、Git 等，点图标会打开帮助。GDB 所需的
 Python 库作为依赖保留；没有加入 Python 编写的 mnOS 程序。
@@ -50,6 +61,11 @@ mnOS Linux environment (Debian riscv64)
   apt search WORD            Search packages.
   apt install PACKAGE        Download a package and its dependencies.
   mnos-pkg install PACKAGE    APT with an extra notice for Python / linux-libc-dev.
+  mnos-convert inspect FILE.deb Inspect name, version and architecture without installing.
+  mnos-convert install FILE.deb Import a compatible DEB and resolve dependencies with APT.
+  mnos-convert apt PACKAGE    Install from configured signed APT repositories.
+  mnos-convert apps PACKAGE   List desktop entries installed by this package.
+  mnos-convert open DESKTOP_ID Open an installed application in the Linux desktop.
   apt remove PACKAGE         Uninstall a package, keeping its configuration.
   apt list --installed       List installed packages.
   dpkg -i FILE.deb           Install a riscv64/all DEB; apt -f install repairs dependencies.
@@ -73,8 +89,16 @@ mnOS Linux environment (Debian riscv64)
 Linux commands run directly here: ls, cp, mv, cat, ps, ip, df, etc.
 Use PROGRAM --help or apt --help for each program's full usage.
 The center discovers visible .desktop entries and refreshes after installation.
-Use run for programs without an entry. Install opens a real APT terminal, keeping
-its dependency and disk-space confirmation. The offline toolkit includes Nmap,
+Use run for programs without an entry. Install accepts an APT package name or a
+DEB selected from the Linux guest. Inspection and installation run in a visible
+terminal, keeping error output and dependency/disk-space confirmations.
+From the native terminal: linux convert PACKAGE or linux convert /root/app.deb;
+linux inspect /root/app.deb only inspects. First use asks to enable Linux.
+Paths refer to the guest, not host MNFS. Download DEBs inside the Linux environment.
+The converter imports packages; it does not rewrite machine code or Linux syscalls.
+Only riscv64/all packages are accepted. AMD64/ARM64 binaries are not translated
+to native executables. Applications still run in the bundled Linux environment.
+The offline toolkit includes Nmap,
 Netcat, Socat, Tcpdump, GDB, Strace, Binutils, OpenSSL, GCC/G++, NASM, CMake and Git.
 Tool icons open help. GDB's required Python libraries stay as dependencies;
 mnOS's own tools are C++. GCC targets riscv64; NASM's x86 output cannot run here.

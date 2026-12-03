@@ -21,6 +21,13 @@ CI 耗时见 [PERFORMANCE.md](PERFORMANCE.md)。
 在 Linux 中用 `mnos-gui list` 查询其他已安装应用的桌面 ID。此命令启动应用，
 不会自动安装软件，也不会转换不兼容的 CPU 指令或系统调用。
 
+安装用 `linux convert 包名` 或 `linux convert /root/app.deb`；
+`linux inspect /root/app.deb` 只检查 DEB。路径属于 Linux 客体，
+请先在 Linux 里下载文件。应用中心的安装窗口也可输入包名或选择客体 DEB。
+C++ 编写的 `mnos-convert` 检查架构，由 APT 解决依赖并安装，随后列出
+桌面启动条目。本地包保留信任确认，APT 保留事务确认。这里的转换是导入
+客体，不是把机器指令或 Linux 系统调用转换成原生 ABI。
+
 在 Linux 终端中使用：
 
 ```sh
@@ -33,6 +40,9 @@ mnos-tools help nmap
 mnos-gui open firefox-esr.desktop
 apt update
 apt install 包名
+mnos-convert inspect ./app.deb
+mnos-convert install ./app.deb
+mnos-convert apps 包名
 apt list --installed
 ```
 

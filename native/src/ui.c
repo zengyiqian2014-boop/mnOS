@@ -305,7 +305,8 @@ static void kernel_command(const char *cmd) {
     else if (auth_command(cmd, add_line)) {}
     else if (linux_guest_command(cmd,add_line)) {
         if(streq(cmd,"linux start") || streq(cmd,"linux enable") || streq(cmd,"linux resume") ||
-           streq(cmd,"linux restart") || !strncmp(cmd,"linux open ",11))focus_app(7);
+           streq(cmd,"linux restart") || !strncmp(cmd,"linux open ",11) ||
+           !strncmp(cmd,"linux convert ",14) || !strncmp(cmd,"linux inspect ",14))focus_app(7);
     }
     else if(streq(cmd,"system")||!strncmp(cmd,"system ",7)) {
         const char *p=cmd[6]?cmd+7:"status";
