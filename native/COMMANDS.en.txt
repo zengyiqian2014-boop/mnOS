@@ -11,7 +11,7 @@ Use your email service on another device; no report is sent automatically.
 Example:
 help -cn support
 
-[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
+[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|enable|send COMMAND; linux stop|restart|disable [--force]
 Manage Linux simulation
 Off by default; opening an app asks permission. Enter accepts; Esc cancels.
 Approval lasts for the current host login. No host root is needed.
@@ -39,8 +39,15 @@ A supported VirtIO Ethernet device supplies network access via DHCP.
 The installed host keeps an 8 GiB sparse data image per user; packages and
 files survive shutdown. A trial without an installed disk is temporary.
 Guest root does not grant host root. No host directory or raw disk sharing.
-Use guest poweroff before stopping: stop/disable is an abrupt power cut.
-RAM is wiped on stop; the persistent image is retained. restart reloads it.
+Save app documents and finish package operations before stopping.
+stop/disable request guest poweroff only from an idle, empty shell prompt.
+A busy shell is refused without cutting power. Paused Linux resumes to stop.
+RAM remains until Linux actually exits; restart boots again after a clean exit.
+The guest poweroff helper syncs its disk, but is not a full service shutdown.
+Background writers and unsaved app documents still need your attention.
+stop --force, disable --force or restart --force cut power immediately.
+Use force only for recovery: unfinished writes can be lost. There is no
+automatic force timeout. RAM is wiped after exit; the disk image is retained.
 pause/resume retain RAM. Idle execution yields; timers still wake Linux.
 When stopped, memory auto or memory MIB selects the RAM limit.
 Automatic: up to 1 GiB. Explicit: 128..524288 MiB, subject to host free RAM.
@@ -248,7 +255,7 @@ write /disk/home/USER/note.txt Hello world
 Write at a byte offset
 Own-home writes need no root. Decimal OFFSET; keeps bytes after the
 written region. Sparse gaps read as zero. Checks 64-bit offset overflow.
-Creates a missing file if its parent exists. No shell quoting.
+Creates a missing file if its parent exists. Path operands accept quotes and backslash escapes; no expansion.
 Example:
 writeat /disk/home/USER/note.txt 6 mnOS
 
@@ -267,11 +274,25 @@ unless recoverable from an existing MNFS snapshot.
 Example:
 rm /disk/home/USER/old.txt
 
+[kernel] cp SOURCE DESTINATION
+Copy a file within one volume
+Copies one regular file, including sparse gaps, in one MNFS transaction.
+Checks source read and destination write access; your own files need no
+root. Both paths must use the same volume and the destination parent must
+exist. Existing destinations are never overwritten. No recursive copy or
+cross-volume copy. Quoted paths may contain spaces; no wildcard expansion.
+The active Linux data disk and its parent directories are busy.
+File manager: Ctrl-C copies, Ctrl-V pastes; choose a different name if needed.
+Example:
+cp "/disk/home/USER/my note.txt" "/disk/home/USER/note copy.txt"
+
 [kernel] mv SOURCE DESTINATION
 Rename or move within one volume
 Checks source and destination permissions. Both paths must refer to the
-same volume; cross-volume moves are rejected. Parent must exist.
-Protected system paths cannot be reached through dot-path aliases.
+same volume; cross-volume moves are rejected. Parent must exist. Existing
+destinations are never overwritten. Quote paths containing spaces.
+Protected paths and the active Linux disk cannot be moved. In Files,
+use Rename, or Ctrl-X then Ctrl-V to move into another folder.
 Example:
 mv /disk/home/USER/a.txt /disk/home/USER/b.txt
 

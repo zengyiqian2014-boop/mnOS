@@ -11,7 +11,7 @@ wrmfwv@163.com
 示例：
 help -cn support
 
-[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND
+[kernel] linux memory auto|MIB; linux apps|open APP|convert TARGET|inspect FILE.deb|start|status|stats|pause|resume|enable|send COMMAND; linux stop|restart|disable [--force]
 管理 Linux 模拟
 默认关闭，打开程序时询问；Enter 确认，Esc 取消。无需宿主 root。
 授权仅限当前宿主登录。apps 列出 terminal、files、processes、system、
@@ -34,8 +34,14 @@ DEB 请选择 riscv64/all。官方 AMD64/ARM64 VS Code 包不能直接执行。
 尚无硬件虚拟化、向量指令或 3D 加速；联网需要受支持的 VirtIO 网卡。
 安装后的宿主为每个用户保存一个 8 GiB 稀疏数据文件，软件和文件可持久化。
 没有安装磁盘的试用环境为临时存储。客体 root 不等于宿主 root；
-不共享宿主目录或原始磁盘。请先在客体执行 poweroff，再关闭模拟。
-stop/disable 相当于断电；擦除内存，但保留数据文件。restart 重新加载。
+不共享宿主目录或原始磁盘。关闭前保存文档并完成软件包操作。
+stop/disable 仅在客体终端空闲且没有待输入内容时请求 poweroff；
+终端忙碌时拒绝请求，保留内存。暂停的客体会恢复以执行关机。
+收到 Linux 真正退出后才回收内存；restart 在正常退出后重新启动。
+客体关机脚本会同步磁盘，但尚不是完整的服务关闭管理器；
+请自行结束后台写入并保存应用文档。stop --force、disable --force、
+restart --force 会立即断电，可能丢失尚未完成的写入，仅用于恢复。
+不会超时后自动强制关闭。退出后擦除内存，保留数据文件。
 pause/resume 保留内存；空闲时让出 CPU，定时器仍会唤醒 Linux。
 停止时 memory auto 或 memory MIB 调整内存上限。自动至多 1 GiB；
 指定范围 128..524288 MiB，受宿主可用内存限制。APT/X11 建议至少
@@ -237,7 +243,7 @@ write /disk/home/USER/note.txt Hello world
 按字节偏移写入
 个人目录无需 root。OFFSET 为十进制字节偏移，保留写入范围后的
 原有内容；稀疏空洞读取为零，检测 64 位偏移溢出。
-父目录存在时可创建新文件；不解释 shell 引号。
+父目录存在时可创建新文件；路径参数支持引号和反斜杠转义，不展开变量或通配符。
 示例：
 writeat /disk/home/USER/note.txt 6 mnOS
 
@@ -255,11 +261,23 @@ mkdir /disk/home/USER/project
 示例：
 rm /disk/home/USER/old.txt
 
+[kernel] cp SOURCE DESTINATION
+在同一卷内复制文件
+使用一次 MNFS 事务复制一个普通文件，保留稀疏空洞。
+检查源文件读取权限和目标写入权限；个人文件无需 root。
+两条路径必须属于同一个卷，目标父目录必须存在，不覆盖已有文件。
+暂不支持递归或跨卷复制。带空格的路径可加引号，不展开通配符。
+运行中的 Linux 数据盘及其上级目录被标为忙碌。
+文件管理器中 Ctrl-C 复制、Ctrl-V 粘贴；必要时填写不同的名称。
+示例：
+cp "/disk/home/USER/my note.txt" "/disk/home/USER/note copy.txt"
+
 [kernel] mv SOURCE DESTINATION
 在同一卷内重命名或移动
 同时检查源和目标权限，两者必须位于同一个卷。
-拒绝跨卷移动；目标父目录必须存在。
-不允许通过点路径别名绕过系统目录保护。
+拒绝跨卷移动；目标父目录必须存在，不覆盖已有目标。带空格路径可加引号。
+受保护的路径和运行中的 Linux 数据盘不能移动。
+文件管理器中可点 Rename 重命名，或 Ctrl-X、Ctrl-V 移到其他目录。
 示例：
 mv /disk/home/USER/a.txt /disk/home/USER/b.txt
 

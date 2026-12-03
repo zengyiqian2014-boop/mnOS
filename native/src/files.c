@@ -5,6 +5,7 @@
 #include "auth.h"
 #include "process.h"
 #include "disk_layout.h"
+#include "linux_guest.h"
 extern char native_hello_start[], native_hello_end[], native_spin_start[], native_spin_end[];
 struct chunk { size_t size; struct chunk *next; bool free; } __attribute__((aligned(16)));
 static struct chunk *heap;
@@ -155,6 +156,19 @@ struct mnfs *files_volume(const char **path) {
     }
     return &ram;
 }
+static int transfer(const char *from, const char *to, bool move) {
+    if (!from || !to || !*from || !*to) return MN_INVALID;
+    if (!auth_logged_in()) return MN_RO;
+    const char *source = from, *destination = to;
+    struct mnfs *f = files_volume(&source), *other = files_volume(&destination);
+    if (!auth_path(source, move) || !auth_path(destination, true)) return MN_RO;
+    if (!f || !other) return MN_NOENT;
+    if (f != other) return MN_CROSSDEV;
+    if (linux_guest_storage_busy(f, source) || linux_guest_storage_busy(f, destination)) return MN_BUSY;
+    return move ? mnfs_rename(f, source, destination) : mnfs_copy(f, source, destination);
+}
+int files_copy(const char *from, const char *to) { return transfer(from, to, false); }
+int files_move(const char *from, const char *to) { return transfer(from, to, true); }
 static bool decimal(const char *p, uint64_t *out) {
     uint64_t value = 0;
     if (!*p) return false;
@@ -196,11 +210,24 @@ int files_settings(unsigned *width, unsigned *height, unsigned *wallpaper, bool 
     if (*p || values[0] < 640 || values[0] > 2560 || values[1] < 480 || values[1] > 1440 || values[2] > 2) return MN_INVALID;
     *width = values[0]; *height = values[1]; *wallpaper = values[2]; return MN_OK;
 }
-static char *word(char **p) {
+/* Decode literal operands; no expansion. Stop before write/writeat TEXT. */
+static char *word(char **p, bool *valid) {
     while (**p == ' ') ++*p;
-    char *start = *p;
-    while (**p && **p != ' ') ++*p;
-    if (**p) *(*p)++ = 0;
+    char *start = *p, *out = start, *in = start, quote = 0;
+    bool present = *in != 0;
+    while (*in && (quote || *in != ' ')) {
+        unsigned char c = (unsigned char)*in++;
+        if (c < 32 || c == 127) { *valid = false; break; }
+        if (c == '\\' && quote != '\'') {
+            if (!*in || (unsigned char)*in < 32 || (unsigned char)*in == 127) { *valid = false; break; }
+            *out++ = *in++;
+        } else if ((c == '\'' || c == '"') && (!quote || c == (unsigned char)quote)) {
+            quote = quote ? 0 : (char)c;
+        } else *out++ = (char)c;
+    }
+    if (quote || (present && out == start)) *valid = false;
+    *p = *in == ' ' ? in + 1 : in;
+    *out = 0;
     return start;
 }
 static void (*output)(const char *);
@@ -225,39 +252,39 @@ bool files_command(const char *command, void (*print)(const char *)) {
     char buffer[256]; size_t length = strlen(command);
     if (length >= sizeof buffer) return false;
     memcpy(buffer, command, length + 1);
-    char *cursor = buffer, *cmd = word(&cursor), *arg = word(&cursor);
-    const char *p = *arg ? arg : "/ram";
-    struct mnfs *f = files_volume(&p); int error = MN_OK;
+    bool valid = true;
+    char *cursor = buffer, *cmd = word(&cursor, &valid);
     output = print;
     bool recognized=streq(cmd,"fs")||streq(cmd,"disk")||streq(cmd,"ls")||streq(cmd,"stat")||streq(cmd,"cat")||
         streq(cmd,"write")||streq(cmd,"writeat")||streq(cmd,"mkdir")||streq(cmd,"rm")||streq(cmd,"truncate")||
-        streq(cmd,"mv")||streq(cmd,"snapshot")||streq(cmd,"gc")||streq(cmd,"exec");
+        streq(cmd,"mv")||streq(cmd,"cp")||streq(cmd,"snapshot")||streq(cmd,"gc")||streq(cmd,"exec");
     if(!recognized)return false;
-    unsigned argc=0;bool in_word=false;
-    for(const char *q=command;*q;q++){if(*q==' ')in_word=false;else if(!in_word){argc++;in_word=true;}}
-    bool syntax = streq(cmd,"fs") ? argc==1 :
-        streq(cmd,"ls") ? argc<=2 : streq(cmd,"cat") ? argc==2||argc==3 :
-        streq(cmd,"write") ? argc>=2 : streq(cmd,"writeat") ? argc>=3 :
-        streq(cmd,"mv")||streq(cmd,"truncate") ? argc==3 :
-        streq(cmd,"snapshot") ? argc==2||argc==3 :
-        streq(cmd,"gc") ? argc<=2 : argc==2;
+    char *arg = word(&cursor, &valid), *second = "", *third = "";
+    if (!streq(cmd,"write")) second = word(&cursor, &valid);
+    if (!streq(cmd,"write") && !streq(cmd,"writeat")) third = word(&cursor, &valid);
+    bool syntax = valid && !*third && (streq(cmd,"fs") ? !*arg && !*second :
+        streq(cmd,"ls")||streq(cmd,"gc") ? !*second :
+        streq(cmd,"cat")||streq(cmd,"snapshot")||streq(cmd,"write") ? !!*arg :
+        streq(cmd,"mv")||streq(cmd,"cp")||streq(cmd,"truncate")||streq(cmd,"writeat") ? *arg && *second :
+        *arg && !*second);
     if(!syntax) {emit("Invalid arguments. Use help COMMAND for syntax.");return true;}
+    const char *p = *arg ? arg : "/ram";
+    struct mnfs *f = files_volume(&p); int error = MN_OK;
     if(streq(cmd,"gc") && *arg && !streq(arg,"/ram") && !streq(arg,"/disk")) {
         emit("Volume must be /ram or /disk");return true;
     }
     if(streq(cmd,"snapshot")) {
-        const char *v=cursor;while(*v==' ')v++;
+        const char *v=second;
         if(*v && !streq(v,"/ram") && !streq(v,"/disk")) {emit("Volume must be /ram or /disk");return true;}
     }
     if(!auth_logged_in()) {emit("Permission denied: sign in first");return true;}
     if(streq(cmd,"disk")||streq(cmd,"snapshot")||streq(cmd,"gc")) {
         if(!auth_admin()) {emit("Permission denied: root required for volume administration");return true;}
     } else if(!streq(cmd,"fs")) {
-        bool write=!(streq(cmd,"ls")||streq(cmd,"stat")||streq(cmd,"cat")||streq(cmd,"exec"));
+        bool write=!(streq(cmd,"ls")||streq(cmd,"stat")||streq(cmd,"cat")||streq(cmd,"exec")||streq(cmd,"cp"));
         if(!auth_path(p,write)) {emit("Permission denied: outside your home or protected system data");return true;}
     }
     if (streq(cmd, "exec")) {
-        if (!*arg || *word(&cursor)) { emit("Usage: exec PATH (native ELF; no arguments yet)"); return true; }
         struct mnfs_stat st;
         error = f ? mnfs_stat(f, p, &st) : MN_NOENT;
         if (!error && (st.directory || !st.size || st.size > EXEC_FILE_LIMIT)) error = MN_INVALID;
@@ -280,6 +307,7 @@ bool files_command(const char *command, void (*print)(const char *)) {
         value("RAM free blocks: ", ram.free_blocks);
         if (disk_present) { value("Disk free blocks: ", disk.free_blocks); emit(disk.writable ? "/disk writable" : "/disk read-only"); }
     } else if (streq(cmd, "disk")) {
+        if (streq(arg,"lock") && disk_present && linux_guest_storage_busy(&disk,"/")) {emit(mnfs_error(MN_BUSY));return true;}
         if (streq(arg, "unlock") && disk_present && !disk.poisoned) { disk_locked=false;disk.writable = true; emit("/disk writes enabled"); }
         else if (streq(arg, "lock") && disk_present) { disk_locked=true;disk.writable = false; emit("/disk read-only"); }
         else emit("disk unlock | disk lock; only a mounted MNFS image is writable");
@@ -288,7 +316,7 @@ bool files_command(const char *command, void (*print)(const char *)) {
         struct mnfs_stat st; error = f ? mnfs_stat(f, p, &st) : MN_NOENT;
         if (!error) { value("Size: ", st.size); value("Inode: ", st.inode); }
     } else if (streq(cmd, "cat")) {
-        uint64_t offset = 0; char *start = word(&cursor);
+        uint64_t offset = 0; char *start = second;
         if (*start && !decimal(start, &offset)) error = MN_INVALID;
         char bytes[513]; size_t got = 0;
         if (!error) error = f ? mnfs_read(f, p, offset, bytes, 512, &got) : MN_NOENT;
@@ -303,8 +331,9 @@ bool files_command(const char *command, void (*print)(const char *)) {
             if (!got) emit("(end of file)");
         }
     } else if (streq(cmd, "write") || streq(cmd, "writeat")) {
+        if (f && linux_guest_storage_busy(f,p)) {emit(mnfs_error(MN_BUSY));return true;}
         uint64_t offset = 0;
-        if (streq(cmd, "writeat") && !decimal(word(&cursor), &offset)) error = MN_INVALID;
+        if (streq(cmd, "writeat") && !decimal(second, &offset)) error = MN_INVALID;
         while (*cursor == ' ') ++cursor;
         if (!error && f) {
             struct mnfs_stat st; error = mnfs_stat(f, p, &st);
@@ -314,17 +343,20 @@ bool files_command(const char *command, void (*print)(const char *)) {
         } else if (!f) error = MN_NOENT;
         if (!error) emit("written and flushed");
     } else if (streq(cmd, "mkdir")) error = f ? mnfs_create(f, p, true) : MN_NOENT;
-    else if (streq(cmd, "rm")) error = f ? mnfs_remove(f, p) : MN_NOENT;
+    else if (streq(cmd, "rm")) error = !f ? MN_NOENT : linux_guest_storage_busy(f,p) ? MN_BUSY : mnfs_remove(f, p);
     else if (streq(cmd, "truncate")) {
-        uint64_t size; error = !decimal(word(&cursor), &size) ? MN_INVALID :
+        if (f && linux_guest_storage_busy(f,p)) {emit(mnfs_error(MN_BUSY));return true;}
+        uint64_t size; error = !decimal(second, &size) ? MN_INVALID :
             f ? mnfs_truncate(f, p, size) : MN_NOENT;
-    } else if (streq(cmd, "mv")) {
-        const char *dest = word(&cursor); struct mnfs *other = files_volume(&dest);
+    } else if (streq(cmd, "mv") || streq(cmd, "cp")) {
+        const char *dest = second; files_volume(&dest);
         if(!auth_path(dest,true)) {emit("Permission denied: destination is protected");return true;}
-        error = !*dest || !f || f != other ? MN_INVALID : mnfs_rename(f, p, dest);
+        error = streq(cmd,"mv") ? files_move(arg,second) : files_copy(arg,second);
+        if (!error) emit(streq(cmd,"mv") ? "moved and flushed" : "copied and flushed");
     } else if (streq(cmd, "snapshot")) {
-        const char *target = word(&cursor); if (!*target) target = "/ram";
+        const char *target = second; if (!*target) target = "/ram";
         f = files_volume(&target);
+        if (f && linux_guest_storage_busy(f,"/")) {emit(mnfs_error(MN_BUSY));return true;}
         unsigned action = streq(arg, "save") ? 0 : streq(arg, "restore") ? 1 : streq(arg, "drop") ? 2 : 3;
         error = f ? mnfs_snapshot(f, action) : MN_NOENT;
         if (!error) {emit("snapshot committed");if(action==1&&f==&disk) {accounts_init();emit("Sign in again after restoring account data");}}

@@ -26,7 +26,7 @@ EOF
         if [ -n "$conflicts" ];then printf 'Conflicts: %s\n' "$conflicts" >> "$dir/DEBIAN/control";fi
         printf 'original-%s\n' "$name" > "$dir/usr/share/mnos-bridge-test/$name"
         if [ "$name" = mnos-bridge-local ];then
-            mkdir -p "$dir/usr/share/applications"
+            mkdir -p "$dir/usr/share/applications/mnos-nested"
             cat > "$dir/usr/share/applications/mnos-bridge-probe.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -34,11 +34,18 @@ Name=mnOS bridge probe
 Exec=xmessage Real-package-bridge
 Icon=utilities-terminal
 EOF
+            cp "$dir/usr/share/applications/mnos-bridge-probe.desktop" "$dir/usr/share/applications/mnos-nested/probe.desktop"
+            cp "$dir/usr/share/applications/mnos-bridge-probe.desktop" "$dir/usr/share/applications/space name.desktop"
         fi
+        if [ "$name" = mnos-bridge-empty ];then rm -rf "$dir/usr";fi
         dpkg-deb --root-owner-group --build "$dir" "$destination" >/dev/null
     }
     fixture mnos-bridge-dep all "$base/repo/mnos-bridge-dep.deb"
     fixture mnos-bridge-apt all "$base/repo/mnos-bridge-apt.deb"
+    fixture mnos-bridge-batch-a all "$base/repo/mnos-bridge-batch-a.deb"
+    fixture mnos-bridge-batch-b all "$base/repo/mnos-bridge-batch-b.deb" 'mnos-bridge-batch-a (= 1.0)'
+    fixture mnos-bridge-unused all "$base/repo/mnos-bridge-unused.deb"
+    fixture mnos-bridge-empty all "$base/repo/mnos-bridge-empty.deb"
     fixture python3-mnos-bridge all "$base/repo/python3-mnos-bridge.deb"
     fixture g++ all "$base/repo/compiler.deb"
     fixture mnos-bridge-tampered all "$base/repo/mnos-bridge-tampered.deb"
@@ -155,6 +162,9 @@ EOF
     grep -Fq 'mnos-bridge-probe.desktop' "$base/install.log"
     grep -Fxq 'Installed: mnos-bridge-local 1.0 all' "$base/install.log"
     "$bridge" apps mnos-bridge-local | grep -Fq 'Native: linux open mnos-bridge-probe.desktop'
+    "$bridge" apps mnos-bridge-local > "$base/desktop-inventory.log"
+    grep -Fxq 'mnos-nested-probe.desktop' "$base/desktop-inventory.log"
+    if grep -Fq 'space name.desktop' "$base/desktop-inventory.log";then exit 1;fi
     printf 'y\ny\n' | "$bridge" install "$base/local/dash-name.deb" > "$base/local-dash.log" 2>&1
     grep -Fxq 'Installed: mnos-bridge-dash- 1.0 all' "$base/local-dash.log"
     printf 'y\n' | "$bridge" apt mnos-bridge-apt > "$base/apt-install.log" 2>&1
@@ -162,7 +172,36 @@ EOF
     "$bridge" install mnos-bridge-apt > "$base/apt-existing.log" 2>&1
     printf 'y\n' | "$bridge" apt g++ > "$base/apt-plus.log" 2>&1
     test -e "$base/root/usr/share/mnos-bridge-test/g++"
+    # One repository query may return partial or regex-expanded results. Every
+    # requested exact target must resolve before any APT mutation begins.
     local before
+    before=$(sha256sum "$base/root/var/lib/dpkg/status")
+    for other in mnos-bridge-does-not-exist 'mnos-bridge-.' mnos-bridge-apt+;do
+        if "$bridge" apt mnos-bridge-unused "$other" > "$base/batch-rejected.log" 2>&1;then exit 1;fi
+        test "$(sha256sum "$base/root/var/lib/dpkg/status")" = "$before"
+        test ! -e "$base/root/usr/share/mnos-bridge-test/mnos-bridge-unused"
+    done
+    printf 'y\n' | "$bridge" apt mnos-bridge-batch-b mnos-bridge-batch-a g++ mnos-bridge-batch-a > "$base/batch-install.log" 2>&1
+    grep -Fxq 'Installed: mnos-bridge-batch-a 1.0 all' "$base/batch-install.log"
+    grep -Fxq 'Installed: mnos-bridge-batch-b 1.0 all' "$base/batch-install.log"
+    test -e "$base/root/usr/share/mnos-bridge-test/mnos-bridge-batch-a"
+    test -e "$base/root/usr/share/mnos-bridge-test/mnos-bridge-batch-b"
+    # Qualified/unqualified requests for the same base retain independent APT
+    # candidate selection; request order must not affect the selected package.
+    "$bridge" apt mnos-bridge-batch-a mnos-bridge-batch-a:all > "$base/batch-overlap.log" 2>&1
+    "$bridge" apt mnos-bridge-batch-a:all mnos-bridge-batch-a > "$base/batch-overlap-reversed.log" 2>&1
+    for file in "$base/batch-overlap.log" "$base/batch-overlap-reversed.log";do
+        test "$(grep -Fxc 'Installed: mnos-bridge-batch-a 1.0 all' "$file")" = 2
+    done
+    printf 'y\n' | "$bridge" apt mnos-bridge-empty > "$base/empty-install.log" 2>&1
+    "$bridge" apps mnos-bridge-empty > "$base/empty-apps.log"
+    grep -Fq 'No desktop entries' "$base/empty-apps.log"
+    # The combined query must still refuse an unpacked/unconfigured record.
+    cp "$base/root/var/lib/dpkg/status" "$base/status-complete"
+    sed '/^Package: mnos-bridge-empty$/,/^$/s/^Status: install ok installed$/Status: install ok unpacked/' "$base/status-complete" > "$base/root/var/lib/dpkg/status"
+    if "$bridge" apps mnos-bridge-empty > "$base/unconfigured.log" 2>&1;then exit 1;fi
+    grep -Fq 'not fully installed' "$base/unconfigured.log"
+    cp "$base/status-complete" "$base/root/var/lib/dpkg/status"
     before=$(sha256sum "$base/root/var/lib/dpkg/status")
     for target in mnos-bridge-apt- 'mnos-bridge-.' 'mnos-bridge-apt+' --allow-unauthenticated 'mnos-bridge-apt;touch /tmp/bridge-injection' mnos-bridge-apt:amd64;do
         if "$bridge" apt "$target" > "$base/selector-rejected.log" 2>&1;then exit 1;fi
@@ -182,7 +221,7 @@ EOF
     if runuser -u nobody -- "$bridge" apt mnos-bridge-apt > "$base/nonroot.log" 2>&1;then exit 1;fi
     grep -Fq 'require guest root' "$base/nonroot.log"
     test "$(sha256sum /var/lib/dpkg/status)" = "$global_status_before"
-    printf 'PASS package bridge: real signed APT dependency install, stable DEB snapshot, architecture guards, exact candidate selection, no removal, notices, desktop IDs, nonroot denial and tamper rejection\n'
+    printf 'PASS package bridge: real signed APT dependency install, stable DEB snapshot, architecture guards, batched exact candidates, combined installed inventory, no removal, notices, desktop IDs, nonroot denial and tamper rejection\n'
     printf 'Bridge evidence: %s\n' "$base"
 }
 
