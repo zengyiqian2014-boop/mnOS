@@ -8,6 +8,7 @@ on:
       - 'live/src/package.cpp'
       - 'live/src/install-notice.hpp'
       - 'live/src/mnos-locale.h'
+      - '.github/scripts/*native-guest-evidence.sh'
       - '.github/workflows/native-linux-guest.yml'
 permissions:
   contents: read
@@ -31,6 +32,8 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify native evidence gates before building
+        run: bash .github/scripts/test-native-guest-evidence.sh
       - name: Register the build-only RISC-V userspace emulator
         run: |
           sudo apt-get update
@@ -78,14 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir candidate
-          grep -q "NATIVE LINUX GUEST PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "LINUX APPLICATIONS PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "LINUX TOOLKIT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "LINUX DESKTOP ID LAUNCH PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "LINUX APPLICATION CENTER PAINT PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "LINUX PACKAGE BRIDGE PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q 'MNOS_IMPORT_PERSISTENCE_PASS' "native/build/desktop/guest-validation-$ARCH.log"
-          grep -q "DESKTOP PASS $ARCH" "native/build/desktop/guest-validation-$ARCH.log"
+          sh .github/scripts/verify-native-guest-evidence.sh "$ARCH" "native/build/desktop/guest-validation-$ARCH.log"
           cp "native/build/desktop/mnOS-0.4-desktop-installer-$ARCH.iso" "candidate/mnOS-native-linux-apps-preview-$ARCH.iso"
           cp native/build/guest/DEBIAN-PACKAGES.tsv "candidate/DEBIAN-PACKAGES-$ARCH.tsv"
           cp native/build/guest/TOOLKIT-CHECK.tsv "candidate/TOOLKIT-CHECK-$ARCH.tsv"
@@ -97,7 +93,7 @@ jobs:
             cp EDITIONS.md EDITIONS.zh.md candidate/
             tar -C native/build/guest-source -cf candidate/linux-guest-upstream-sources.tar linux-6.12.114.tar.xz busybox-1.37.0.tar.bz2 musl-1.2.5.tar.gz
             tar -C native/build/debian-sources -cf candidate/debian-corresponding-sources.tar .
-            git archive --format=tar.gz -o candidate/mnos-native-source.tar.gz HEAD native live/src/package.cpp live/src/install-notice.hpp live/src/mnos-locale.h EDITIONS.md EDITIONS.zh.md LICENSE .github/workflows/native-linux-guest.yml .github/workflows/native-process.yml .github/workflows/native-timer-session.yml .github/scripts/native-timer-session.cpp .github/scripts/native-timer-load.S .github/scripts/build-native-timer-session.sh
+            git archive --format=tar.gz -o candidate/mnos-native-source.tar.gz HEAD native live/src/package.cpp live/src/install-notice.hpp live/src/mnos-locale.h EDITIONS.md EDITIONS.zh.md LICENSE .github/workflows/native-linux-guest.yml .github/workflows/native-process.yml .github/workflows/native-timer-session.yml .github/scripts/native-timer-session.cpp .github/scripts/native-timer-load.S .github/scripts/build-native-timer-session.sh .github/scripts/verify-native-guest-evidence.sh .github/scripts/test-native-guest-evidence.sh
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -121,6 +117,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: native-linux-guest-part-*
@@ -133,10 +130,7 @@ jobs:
           for arch in amd64 arm64; do
             test "$(cat "release/SOURCE_COMMIT-$arch.txt")" = "$GITHUB_SHA"
             tar -xf "release/validation-$arch.tar.gz" -C evidence
-            grep -q "NATIVE LINUX GUEST PASS $arch" "evidence/guest-validation-$arch.log"
-            grep -q "LINUX APPLICATIONS PASS $arch" "evidence/guest-validation-$arch.log"
-            grep -q "LINUX TOOLKIT PASS $arch" "evidence/guest-validation-$arch.log"
-            grep -q "DESKTOP PASS $arch" "evidence/guest-validation-$arch.log"
+            sh .github/scripts/verify-native-guest-evidence.sh "$arch" "evidence/guest-validation-$arch.log"
           done
           cmp release/DEBIAN-PACKAGES-amd64.tsv release/DEBIAN-PACKAGES-arm64.tsv
           cmp release/TOOLKIT-CHECK-amd64.tsv release/TOOLKIT-CHECK-arm64.tsv

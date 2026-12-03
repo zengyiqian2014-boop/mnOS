@@ -289,8 +289,9 @@ struct VM {
                 if(host_stats)capture_guest_failure();
                 throw std::runtime_error("guest prerequisite failed\n"+output.substr(mark));
             }
-            if(host_stats && s.find("MNOS_APT_") != std::string::npos)
-                require(output.find("\nE: ",mark)==std::string::npos,"APT failed\n"+output.substr(mark));
+            if(host_stats && (s.find("MNOS_APT_")!=std::string::npos || s.find("MNOS_DEB_IMPORT_PASS")!=std::string::npos))
+                require(output.find("\nE: ",mark)==std::string::npos && output.find("mnos-convert: ",mark)==std::string::npos,
+                        "Package transaction failed\n"+output.substr(mark));
             // Only commands sent from the host console may query host stats.
             // Never inject these keys into a guest console or a GUI window.
             if(host_stats&&Clock::now()-stats>30s) {send("linux stats\n");stats=Clock::now();}
@@ -651,16 +652,17 @@ int main(int argc, char **argv) {
                 // Check the bundled offline GUI before the network-dependent
                 // package test. Full Debian index parsing takes billions of
                 // interpreted instructions under an outer QEMU TCG instance.
-                // Keep a bounded longer deadline only for these two steps;
+                // Keep a bounded longer deadline only for package operations;
                 // record the elapsed time rather than treating it as fast.
+                constexpr unsigned apt_timeout_seconds=3600;
                 auto apt_started=Clock::now();
                 std::cout<<"APT update started "<<arch<<std::endl;
-                vm.command("linux send export DEBIAN_FRONTEND=noninteractive; apt-get -q -o APT::Update::Error-Mode=any update && echo MNOS_APT_UPDATE_PASS", "\r\nMNOS_APT_UPDATE_PASS\r\n",3600);
+                vm.command("linux send export DEBIAN_FRONTEND=noninteractive; apt-get -q -o APT::Update::Error-Mode=any update && echo MNOS_APT_UPDATE_PASS", "\r\nMNOS_APT_UPDATE_PASS\r\n",apt_timeout_seconds);
                 vm.wait("linux-guest# ", vm.output.rfind("MNOS_APT_UPDATE_PASS"));
                 std::cout<<"APT update elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-apt_started).count()<<std::endl;
                 apt_started=Clock::now();
                 std::cout<<"APT install started "<<arch<<std::endl;
-                vm.command("linux send printf 'y\\n' | mnos-convert apt x11-utils && echo MNOS_APT_INSTALL_PASS", "\r\nMNOS_APT_INSTALL_PASS\r\n",3600);
+                vm.command("linux send printf 'y\\n' | mnos-convert apt x11-utils && echo MNOS_APT_INSTALL_PASS", "\r\nMNOS_APT_INSTALL_PASS\r\n",apt_timeout_seconds);
                 vm.wait("linux-guest# ", vm.output.rfind("MNOS_APT_INSTALL_PASS"));
                 std::cout<<"APT install elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-apt_started).count()<<std::endl;
                 vm.command("linux send DISPLAY=:0 xdpyinfo > /root/x11-info && echo MNOS_INSTALLED_X11_PASS","\r\nMNOS_INSTALLED_X11_PASS\r\n");
@@ -684,7 +686,20 @@ int main(int argc, char **argv) {
                 vm.wait("\r\nMNOS-CONVERT INSPECT PASS\r\n",inspection,600);
                 vm.wait("linux-guest# ",vm.output.rfind("MNOS-CONVERT INSPECT PASS"));
                 vm.page_key("f5",4);
-                vm.command("linux send printf 'y\\ny\\n' | mnos-convert install /root/import-probe.deb && echo MNOS_DEB_IMPORT_PASS","\r\nMNOS_DEB_IMPORT_PASS\r\n",1800);
+                // Local archives still resolve the full package database and
+                // run maintainer triggers. ARM64 TCG reached desktop-file-utils
+                // triggers at the former 1800-second cutoff; keep the same
+                // finite budget as the repository APT transaction above.
+                const auto import_started=Clock::now();
+                std::cout<<"Local DEB import started "<<arch<<std::endl;
+                try {
+                    vm.command("linux send printf 'y\\ny\\n' | mnos-convert install /root/import-probe.deb && echo MNOS_DEB_IMPORT_PASS || echo MNOS_TEST_FAILURE_deb_import",
+                               "\r\nMNOS_DEB_IMPORT_PASS\r\n",apt_timeout_seconds);
+                } catch(...) {
+                    std::cerr<<"Local DEB import failed after seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-import_started).count()<<std::endl;
+                    throw;
+                }
+                std::cout<<"Local DEB import elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-import_started).count()<<std::endl;
                 const auto imported=vm.output.size();
                 vm.command("linux send /usr/bin/mnos-import-probe && mnos-convert apps mnos-import-probe > /root/import-apps && grep -Fxq mnos-import-probe.desktop /root/import-apps && echo MNOS_IMPORTED_APP_READY","\r\nMNOS_CPP_RESULT=42\r\n",180);
                 vm.wait("\r\nMNOS_IMPORTED_APP_READY\r\n",imported,180);
@@ -713,6 +728,7 @@ int main(int argc, char **argv) {
                 const auto imported_reboot=vm.output.size();
                 vm.guest_command("/usr/bin/mnos-import-probe && test \"$(dpkg-query -W -f='${db:Status-Status}' mnos-import-probe)\" = installed && echo MNOS_IMPORT_PERSISTENCE_PASS", "\r\nMNOS_IMPORT_PERSISTENCE_PASS\r\n");
                 vm.wait("\r\nMNOS_CPP_RESULT=42\r\n",imported_reboot,180);
+                std::cout<<"LINUX PACKAGE PERSISTENCE PASS "<<arch<<std::endl;
                 vm.command("test -f /root/guiinput && echo MNOS_PERSISTENCE_PASS","\r\nMNOS_PERSISTENCE_PASS\r\n");
                 vm.command("poweroff","LINUX GUEST: stopped");
                 vm.page_key("f5",4);
