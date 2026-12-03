@@ -1,8 +1,8 @@
 {
   "release_tag": "v0.13-native-preview.1",
-  "source_sha": "36d84c9055951f37a53df9faa267b92b257f79cb",
-  "build_run": "47016126750",
-  "authentication_run": "47016126688",
-  "session_run": "47016126723",
-  "process_run": "47016126672"
+  "source_sha": "ab05c326ff76b107bc2458d69151790fc670379f",
+  "build_run": "47049246734",
+  "authentication_run": "47049246752",
+  "session_run": "47049246723",
+  "process_run": "47049246721"
 }
