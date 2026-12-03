@@ -101,6 +101,7 @@ jobs:
             jq -e --arg name "native ($arch)" 'any(.jobs[]; .name == $name and .conclusion == "success" and any(.steps[]; .name == "Install and execute guest Linux in the native desktop" and .conclusion == "success"))' /tmp/jobs.json
           done
           jq -e 'any(.jobs[]; .name == "package" and .conclusion == "success")' /tmp/jobs.json
+          jq -e 'any(.jobs[]; .name == "native (amd64)" and any(.steps[]; .name == "Verify controlled Linux shutdown and persistent restart" and .conclusion == "success"))' /tmp/jobs.json
           [[ "$AUTH_RUN" =~ ^[0-9]+$ ]]
           source_sha=$(jq -r .head_sha /tmp/source.json)
           if [ -n "$EXPECTED_SHA" ]; then test "$source_sha" = "$EXPECTED_SHA"; fi
@@ -182,6 +183,7 @@ jobs:
           test -s release/DEBIAN-PACKAGES.tsv
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM allows enrollment' evidence/firmware-validation.log
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM missing fails closed' evidence/firmware-validation.log
+          grep -q '^NATIVE LINUX LIFECYCLE PASS amd64:' evidence/lifecycle-validation.log
           version=${TAG#v}
           version=${version/-native/}
           for arch in amd64 arm64; do

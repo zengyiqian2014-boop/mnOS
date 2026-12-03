@@ -11,6 +11,11 @@ describe builds without the guest payload.
 [Current installation and application guide](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/EDITIONS.md)
 · [Historical desktop 0.4 installation guide](DESKTOP.md)
 
+Current development source adds file-manager rename, copy/cut/paste and pagination,
+editor path tracking, atomic sparse-file copying, and controlled Linux stop/restart.
+See the [native workspace guide](WORKSPACE.zh.md) for shortcuts, persistence and
+shutdown limits. These additions are newer than the published 0.11 installers.
+
 The 0.11 offline installers include 433 Debian binary packages and 32 categorized
 tool entries. AMD64 and ARM64 both passed installation, disk boot with the ISO
 removed, APT transactions, real Firefox JavaScript rendering, editor input,

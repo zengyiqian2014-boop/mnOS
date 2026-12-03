@@ -15,6 +15,12 @@
 static uint8_t disk_image[16u << 20], memory[3][4096];
 static unsigned writes, salt, pools_used;
 static bool io_fail;
+static bool guest_busy;
+bool linux_guest_storage_busy(const struct mnfs *volume,const char *path) {
+    const char *p="/disk";struct mnfs *disk=files_volume(&p);
+    const char *busy="/home/alice/linux-data.img";size_t n=strlen(path);
+    return guest_busy&&volume==disk&&n<=strlen(busy)&&!strncmp(busy,path,n)&&(!busy[n]||busy[n]=='/'||n==1);
+}
 static void *pools[2];
 static struct task task = {.code=4096, .data=8192, .stack=12288};
 #ifdef __aarch64__
@@ -55,7 +61,8 @@ bool block_flush(struct block_device *d) { (void)d; return !io_fail; }
 static bool read_block(void *c,uint64_t b,void *p) { return block_read(c,b*8,8,p); }
 static bool write_block(void *c,uint64_t b,const void *p) { return block_write(c,b*8,8,p); }
 static bool flush(void *c) { return block_flush(c); }
-static void print(const char *s) { (void)s; }
+static char printed[8192];
+static void print(const char *s) { assert(strlen(printed)+strlen(s)+2<sizeof printed);strcat(printed,s);strcat(printed,"\n"); }
 static void input(const char *s) { while(*s)auth_key(*s++);auth_key('\n'); }
 static void finish(void) {
     for(unsigned i=0;i<700&&strstr(auth_prompt(),"Processing");++i)auth_tick(10);
@@ -68,6 +75,60 @@ static int64_t request(struct native_file_request r,uint32_t uid) {
 static int64_t op(unsigned code,const char *path,uint64_t buffer,uint64_t size,uint64_t offset) {
     assert(strlen(path) < sizeof memory[0]); strcpy((char *)memory[0],path);
     return request((struct native_file_request){code,USER_BASE,buffer,size,offset},auth_uid());
+}
+static void command(const char *line,const char *expected) {
+    printed[0]=0;assert(files_command(line,print));assert(strstr(printed,expected));
+}
+static void contents(const char *name,const char *text) {
+    const char *p=name;struct mnfs *f=files_volume(&p);char bytes[256];size_t n;
+    assert(f&&!mnfs_read(f,p,0,bytes,sizeof bytes,&n));assert(n==strlen(text)&&!memcmp(bytes,text,n));
+}
+static void transfers(void) {
+    command("write '/disk/home/alice/source file' literal 'quotes' \\ slash $HOME;", "written and flushed");
+    contents("/disk/home/alice/source file","literal 'quotes' \\ slash $HOME;");
+    command("cp '/disk/home/alice/source file' \"/disk/home/alice/文件 one's copy\"","copied and flushed");
+    contents("/disk/home/alice/文件 one's copy","literal 'quotes' \\ slash $HOME;");
+    command("mv \"/disk/home/alice/文件 one's copy\" /disk/home/alice/moved\\ file","moved and flushed");
+    contents("/disk/home/alice/moved file","literal 'quotes' \\ slash $HOME;");
+    command("writeat '/disk/home/alice/moved file' 0 X\"Y'Z", "written and flushed");
+    contents("/disk/home/alice/moved file","X\"Y'Zal 'quotes' \\ slash $HOME;");
+    command("cp '/disk/home/alice/source file' '/disk/home/alice/moved file'","already exists");
+    command("cp '/disk/home/alice/source file' /ram/home/alice/cross","cross-volume");
+    command("mv '/disk/home/alice/source file' /ram/home/alice/cross","cross-volume");
+    const char *bad[]={"cp '/disk/home/alice/source file' /disk/home/alice/bad extra",
+        "cp '/disk/home/alice/source file' '/disk/home/alice/bad",
+        "cp '/disk/home/alice/source file' /disk/home/alice/bad\\",
+        "cp '/disk/home/alice/source file' ''","mkdir /disk/home/alice/bad ''",
+        "mkdir '/disk/home/alice/bad\nname'","mkdir /disk/home/alice/bad extra"};
+    unsigned before=writes;
+    for(unsigned i=0;i<ARRAY_SIZE(bad);i++)command(bad[i],"Invalid arguments");
+    assert(writes==before);
+    assert(files_copy("/disk/home/alice/source file","/disk/home/bob/stolen")==MN_RO);
+    assert(files_move("/disk/home/alice/source file","/disk/home/alice/../bob/stolen")==MN_RO);
+    assert(files_copy("/disk/system/accounts.bin","/disk/home/alice/credentials")==MN_RO);
+    assert(files_copy("/disk/home/alice","/disk/home/alice/dircopy")==MN_ISDIR);
+    assert(files_move("/disk/home/alice","/disk/home/alice/homecopy")==MN_RO);
+    assert(!files_copy("/ram/home/readme.txt","/ram/home/alice/public-copy"));
+    assert(!op(NATIVE_FILE_MKDIR,"/disk/home/alice/moving",0,0,0));
+    assert(!op(NATIVE_FILE_CREATE,"/disk/home/alice/moving/child",0,0,0));
+    assert(!files_move("/disk/home/alice/moving","/disk/home/alice/renamed"));
+    assert(op(NATIVE_FILE_STAT,"/disk/home/alice/renamed/child",USER_DATA,24,0)==0);
+    command("write /disk/home/alice/linux-data.img disk-payload", "written and flushed");
+    guest_busy=true;before=writes;
+    assert(files_copy("/disk/home/alice/linux-data.img","/disk/home/alice/disk-copy")==MN_BUSY);
+    assert(files_move("/disk/home/alice/linux-data.img","/disk/home/alice/disk-moved")==MN_BUSY);
+    assert(files_copy("/disk/home/alice/source file","/disk/home/alice/linux-data.img")==MN_BUSY);
+    command("write /disk/home/alice/linux-data.img bad","file is in use");
+    command("writeat /disk/home/alice/linux-data.img 0 bad","file is in use");
+    command("truncate /disk/home/alice/linux-data.img 0","file is in use");
+    command("rm /disk/home/alice/linux-data.img","file is in use");
+    assert(op(NATIVE_FILE_WRITE,"/disk/home/alice/linux-data.img",USER_DATA,1,0)==-16);
+    assert(op(NATIVE_FILE_TRUNCATE,"/disk/home/alice/linux-data.img",0,0,0)==-16);
+    assert(op(NATIVE_FILE_REMOVE,"/disk/home/alice/linux-data.img",0,0,0)==-16);
+    assert(op(NATIVE_FILE_READ,"/disk/home/alice/linux-data.img",USER_DATA,12,0)==12);
+    assert(writes==before);contents("/disk/home/alice/linux-data.img","disk-payload");
+    guest_busy=false;assert(!files_copy("/disk/home/alice/linux-data.img","/disk/home/alice/disk-copy"));
+    puts("PASS: quoted native file operands, literal write payloads, sparse copy/move permissions and live guest disk guards");
 }
 static void boundaries(void) {
     struct native_file_request r={NATIVE_FILE_CREATE,USER_BASE,0,0,0};
@@ -143,6 +204,11 @@ static void permissions(void) {
     assert(request((struct native_file_request){NATIVE_FILE_HOME,0,USER_DATA,2,0},1000)==-28);
     auth_lock();assert(op(NATIVE_FILE_READ,"/home/readme.txt",USER_DATA,4,0)==-13);
     input("root");input("Root-admin-test-785");finish();assert(auth_admin());
+    guest_busy=true;before=writes;
+    command("disk lock","file is in use");command("snapshot save /disk","file is in use");
+    command("snapshot restore /disk","file is in use");command("snapshot drop /disk","file is in use");
+    assert(files_move("/disk/home/alice","/disk/home/renamed")==MN_BUSY);
+    assert(writes==before);guest_busy=false;
     assert(op(NATIVE_FILE_READ,"/system/accounts.bin",USER_DATA,4,0)==-13);
     assert(!op(NATIVE_FILE_CREATE,"/disk/root/owned",0,0,0));
     assert(files_command("disk lock",print));before=writes;
@@ -161,7 +227,7 @@ int main(void) {
     input("alice");password("Ordinary-test-491");password("Root-admin-test-785");
     input("n");
     assert(auth_logged_in()&&auth_uid()==1000);files_session();
-    boundaries();files();permissions();
+    boundaries();files();transfers();permissions();
     /* Keep pool-backed volume state alive until process exit (same as kernel). */
     puts("PASS: production native file ABI with real MNFS/auth under ASan/UBSan");
 }

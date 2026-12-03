@@ -20,7 +20,9 @@ static uint8_t *memory[1024];
 static unsigned live_pages;
 static char received[4096];
 static size_t received_len;
-static bool prompt_due;
+static bool prompt_due,hold_prompt,persistent_disk;
+static struct mnfs test_volume={.writable=true},other_volume={.writable=true};
+static unsigned forced_warnings;
 static struct cpu host_cpu;
 struct cpu *cpu_this(void){return &host_cpu;}
 static bool idle_next, exhaust_host;
@@ -31,8 +33,8 @@ const char *auth_name(void){return "test";}
 bool auth_path(const char *p,bool write){(void)p;(void)write;return true;}
 bool arch_random(uint8_t *p,size_t n){memset(p,0x41,n);return true;}
 bool arch_time(uint64_t *out){*out=1794730000;return true;}
-struct mnfs *files_volume(const char **p){(void)p;return NULL;}
-int mnfs_stat(struct mnfs *f,const char *p,struct mnfs_stat *s){(void)f;(void)p;(void)s;return MN_NOENT;}
+struct mnfs *files_volume(const char **p){(void)p;return persistent_disk?&test_volume:NULL;}
+int mnfs_stat(struct mnfs *f,const char *p,struct mnfs_stat *s){(void)f;(void)p;if(persistent_disk){*s=(struct mnfs_stat){.size=GUEST_DISK_BYTES};return 0;}return MN_NOENT;}
 int mnfs_create(struct mnfs *f,const char *p,bool d){(void)f;(void)p;(void)d;return MN_IO;}
 int mnfs_truncate(struct mnfs *f,const char *p,uint64_t n){(void)f;(void)p;(void)n;return MN_IO;}
 int mnfs_read(struct mnfs *f,const char *p,uint64_t o,void *b,size_t n,size_t *got){(void)f;(void)p;(void)o;(void)b;(void)n;(void)got;return MN_IO;}
@@ -56,7 +58,7 @@ uint64_t page_try_alloc(void){
 }
 void *phys_pointer(uint64_t p){assert(p&&!(p%4096)&&p/4096<=1024);assert(memory[p/4096-1]);return memory[p/4096-1];}
 void page_free(uint64_t p){uint8_t *bytes=phys_pointer(p);for(unsigned i=0;i<4096;++i)assert(!bytes[i]);free(bytes);memory[p/4096-1]=NULL;--live_pages;++available;}
-static void out(const char *s){assert(s);}
+static void out(const char *s){assert(s);if(strstr(s,"WARNING: forced Linux power cut"))forced_warnings++;}
 void guest_init(struct guest *g,uint8_t *ram,size_t n){
     memset(g,0,sizeof *g);g->ram=ram;g->ram_size=n;boots++;
     prompt_due=true;received_len=0;received[0]=0;
@@ -78,7 +80,7 @@ void guest_run(struct guest *g,unsigned budget){
         received[received_len++]=(char)c;received[received_len]=0;
         if(c=='\n')prompt_due=true;
     }
-    if(prompt_due){
+    if(prompt_due&&!hold_prompt){
         const char *p="linux-guest# ";
         while(*p)g->output(g->opaque,(unsigned char)*p++);
         prompt_due=false;
@@ -172,7 +174,7 @@ int main(void){
     linux_guest_command("linux pause",out);signed_in=false;off();wiped();signed_in=true;
     request();assert(linux_guest_confirm(true,out));pump_guest();
     assert(linux_guest_open("processes",out));
-    linux_guest_command("linux disable",out);off();wiped();
+    linux_guest_command("linux disable --force",out);off();wiped();
     assert(!linux_guest_confirm(true,out));
 
     for(unsigned reason=1;reason<=2;reason++){
@@ -263,6 +265,103 @@ int main(void){
     assert(linux_guest_open("files",out)&&linux_guest_confirm(true,out));pump_guest();
     assert(!strcmp(received,"ls -la /\n"));linux_guest_clear();off();wiped();
 
+    /* Normal shutdown preserves the live guest until the guest itself stops.
+     * These I/O doubles exercise ownership, ordering and memory reclamation;
+     * the full desktop VM suite verifies actual Linux sync/poweroff and disk. */
+    persistent_disk=true;request();assert(linux_guest_confirm(true,out));pump_guest();
+    assert(!linux_guest_shutdown_pending());
+    assert(linux_guest_storage_busy(&test_volume,"/home/test/linux-data.img"));
+    assert(linux_guest_storage_busy(&test_volume,"/home/test/linux-data.img/"));
+    assert(linux_guest_storage_busy(&test_volume,"/home/test"));
+    assert(linux_guest_storage_busy(&test_volume,"/home/test/"));
+    assert(linux_guest_storage_busy(&test_volume,"/home"));
+    assert(linux_guest_storage_busy(&test_volume,"/"));
+    assert(!linux_guest_storage_busy(&test_volume,"/home/tes"));
+    assert(!linux_guest_storage_busy(&test_volume,"/home/test2"));
+    assert(!linux_guest_storage_busy(&test_volume,"/home/test/linux-data.img.backup"));
+    assert(!linux_guest_storage_busy(&test_volume,"/home/test/linux-data.img/child"));
+    assert(!linux_guest_storage_busy(&other_volume,"/"));
+    assert(!linux_guest_storage_busy(NULL,"/"));
+    assert(!linux_guest_storage_busy(&test_volume,NULL));
+    assert(!linux_guest_storage_busy(&test_volume,"home/test"));
+    unsigned retained=live_pages;before=boots;
+    len=received_len;linux_guest_key('x');
+    linux_guest_command("linux stop",out);
+    assert(!linux_guest_shutdown_pending()&&live_pages==retained&&boots==before);
+    pump_guest();assert(received_len==len+1&&received[len]=='x');
+    linux_guest_command("linux restart",out);assert(!linux_guest_shutdown_pending()&&boots==before);
+    linux_guest_key('\n');pump_guest();
+    hold_prompt=true;linux_guest_command("linux send foreground-job",out);pump_guest();
+    len=received_len;linux_guest_command("linux disable",out);pump_guest();
+    assert(!linux_guest_shutdown_pending()&&received_len==len&&live_pages==retained);
+    hold_prompt=false;pump_guest();
+    assert(linux_guest_open("files",out));linux_guest_command("linux stop",out);
+    assert(!linux_guest_shutdown_pending()&&live_pages==retained);pump_guest();
+    assert(strstr(received,"ls -la /\n"));
+    linux_guest_command("linux pause",out);before=runs;pump_guest();assert(runs==before);
+    assert(linux_guest_storage_busy(&test_volume,"/home/test"));
+    len=received_len;linux_guest_command("linux stop",out);
+    assert(linux_guest_shutdown_pending()&&linux_guest_enabled()&&live_pages==retained);
+    assert(strstr(linux_guest_status(),"Shutdown requested"));
+    assert(linux_guest_storage_busy(&test_volume,"/home/test/linux-data.img"));
+    assert(!linux_guest_open("editor",out));linux_guest_command("linux convert nmap",out);
+    linux_guest_command("linux send echo should-not-run",out);linux_guest_key('x');
+    linux_guest_command("linux pause",out);pump_guest();
+    assert(runs>before&&!strcmp(received+len,"poweroff\n"));
+    assert(linux_guest_shutdown_pending()&&live_pages==retained);
+    len=received_len;linux_guest_command("linux stop",out);linux_guest_command("linux restart",out);
+    linux_guest_command("linux resume",out);pump_guest();assert(received_len==len);
+    assert(strstr(linux_guest_status(),"Shutdown requested"));
+    host_cpu.clock_ticks+=3601u*PIT_HZ;pump_guest();
+    assert(linux_guest_shutdown_pending()&&linux_guest_enabled()&&live_pages==retained);
+    idle_next=true;linux_guest_tick();pump_guest();
+    assert(linux_guest_shutdown_pending()&&strstr(linux_guest_status(),"Shutdown requested"));
+    host_cpu.clock_ticks+=2*PIT_HZ;stop_reason=1;pump_guest();off();wiped();
+    assert(!linux_guest_shutdown_pending()&&!linux_guest_storage_busy(&test_volume,"/"));
+
+    request();assert(linux_guest_confirm(true,out));pump_guest();before=boots;
+    linux_guest_command("linux restart",out);pump_guest();
+    assert(linux_guest_shutdown_pending()&&boots==before);
+    stop_reason=1;pump_guest();
+    assert(linux_guest_enabled()&&!linux_guest_shutdown_pending()&&!linux_guest_prompting()&&boots==before+1);
+    assert(received_len==0&&linux_guest_storage_busy(&test_volume,"/home/test"));
+    linux_guest_command("linux restart",out);pump_guest();before=boots;
+    stop_reason=2;pump_guest();off();wiped();assert(boots==before&&strstr(linux_guest_status(),"fault"));
+
+    request();assert(linux_guest_confirm(true,out));pump_guest();
+    linux_guest_command("linux restart",out);pump_guest();allocation_failure=true;stop_reason=1;
+    pump_guest();off();wiped();assert(!linux_guest_shutdown_pending());allocation_failure=false;
+
+    request();assert(linux_guest_confirm(true,out));pump_guest();
+    linux_guest_command("linux restart",out);before=boots;retained=live_pages;uid++;
+    /* The path guard is conservative and read-only even before session() sees
+     * the account change. It cannot clear the guest just by checking a path. */
+    assert(linux_guest_storage_busy(&test_volume,"/home/test")&&live_pages==retained);
+    pump_guest();off();wiped();assert(boots==before&&!linux_guest_shutdown_pending());
+    request();assert(linux_guest_confirm(true,out));pump_guest();
+    linux_guest_command("linux restart",out);before=boots;signed_in=false;
+    pump_guest();off();wiped();assert(boots==before);signed_in=true;
+
+    const char *force_routes[]={"linux stop --force","linux disable --force","linux restart --force"};
+    for(unsigned i=0;i<ARRAY_SIZE(force_routes);i++) {
+        request();assert(linux_guest_confirm(true,out));pump_guest();
+        unsigned warnings=forced_warnings;before=boots;linux_guest_key('x');
+        linux_guest_command("linux stop --force extra",out);
+        assert(linux_guest_enabled()&&forced_warnings==warnings&&boots==before);
+        linux_guest_command(force_routes[i],out);
+        assert(forced_warnings==warnings+1&&!linux_guest_shutdown_pending());
+        if(i==2){assert(linux_guest_enabled()&&boots==before+1);linux_guest_clear();}
+        else assert(!linux_guest_enabled()&&boots==before);
+        off();wiped();
+    }
+    /* Explicit force does not grant startup consent while stopped. */
+    before=boots;linux_guest_command("linux restart --force",out);
+    assert(linux_guest_prompting()&&boots==before);linux_guest_command("linux disable",out);off();
+    request();assert(linux_guest_confirm(true,out));pump_guest();
+    linux_guest_command("linux restart",out);pump_guest();before=boots;
+    linux_guest_command("linux disable --force",out);off();wiped();assert(boots==before);
+    assert(!linux_guest_storage_busy(&test_volume,"/home/test"));persistent_disk=false;
+
     /* The longest admitted command consumes exactly 255 UART bytes including
      * its newline; a one-byte longer request fails before any guest starts. */
     const char *install_prefix="mnos-convert install '";
@@ -285,5 +384,5 @@ int main(void){
     before=live_pages;linux_guest_tick();off();wiped();
     assert(available==(32u*1024u*1024u)/PAGE+before);
     assert(strstr(linux_guest_status(),"memory exhausted"));available=saved+before;
-    puts("Linux simulation desktop-ID/package bridge, literal arguments, busy-shell rejection, consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
+    puts("Linux simulation controlled shutdown/restart, live-disk guards, desktop-ID/package bridge, literal arguments, busy-shell rejection, consent, sparse RAM limits, private page wiping/reclamation and session tests PASS");return 0;
 }

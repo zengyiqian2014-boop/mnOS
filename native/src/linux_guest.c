@@ -22,6 +22,8 @@ static uint64_t requested_mib, active_mib;
 static uint32_t memory_owner=UINT32_MAX;
 static uint8_t dtb[65536];
 static bool running, paused, confirming, shell_ready;
+static bool shutting_down, restart_after_shutdown;
+static void (*shutdown_output)(const char *);
 static uint32_t owner=UINT32_MAX;
 static unsigned requested_app, prompt_match;
 static uint64_t host_tick;
@@ -215,11 +217,12 @@ static void console_key(unsigned char c) {
     if(next!=key_read){keys[key_write]=c;key_write=next;}
 }
 void linux_guest_key(unsigned char c) {
-    if(!running||paused||queued_command||!auth_logged_in()||owner!=auth_uid())return;
+    if(!running||paused||shutting_down||queued_command||!auth_logged_in()||owner!=auth_uid())return;
     if(graphical)graphical_key(c);else console_key(c);
 }
 void linux_guest_clear(void) {
     running=paused=confirming=shell_ready=false;key_read=key_write=prompt_match=0;
+    shutting_down=restart_after_shutdown=false;shutdown_output=NULL;
     queued_command=NULL;requested_app=0;owner=UINT32_MAX;
     memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
     memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
@@ -239,6 +242,15 @@ static bool session(void) {
 }
 bool linux_guest_enabled(void){session();return running;}
 bool linux_guest_prompting(void){session();return confirming;}
+bool linux_guest_shutdown_pending(void){session();return shutting_down;}
+bool linux_guest_storage_busy(const struct mnfs *volume,const char *local_path) {
+    /* Filesystem queries must not call session(): a query during account
+     * transition must not clear guest RAM or release its disk as a side effect. */
+    if(!running||!storage.volume||volume!=storage.volume||!local_path||local_path[0]!='/')return false;
+    size_t n=strlen(local_path),stored=strlen(storage.path);
+    while(n>1&&local_path[n-1]=='/')n--;
+    return n==1||(n<=stored&&!strncmp(local_path,storage.path,n)&&(n==stored||storage.path[n]=='/'));
+}
 const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps)?apps[requested_app].name:
     requested_app==DESKTOP_REQUEST?desktop_id:package_target;}
 static bool start(void (*out)(const char *)) {
@@ -284,6 +296,7 @@ static void queue_app(unsigned app,void (*out)(const char *)) {
 }
 static bool package_request(const char *target,bool inspect,void (*out)(const char *)) {
     if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     size_t n=strlen(target);
     bool archive=n>4&&!strcmp(target+n-4,".deb");
     if(!n||n>=sizeof package_target||(!archive&&(inspect||!package_name(target)))) {
@@ -322,6 +335,7 @@ static bool package_request(const char *target,bool inspect,void (*out)(const ch
 }
 bool linux_guest_open(const char *app,void (*out)(const char *)) {
     if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     unsigned i=0;while(i<ARRAY_SIZE(apps)&&strcmp(app,apps[i].id))i++;
     if(i==ARRAY_SIZE(apps)&&!installed_desktop_id(app)) {
         out("Use linux apps for shortcuts, or linux open DESKTOP_ID.desktop for an installed app.");
@@ -364,6 +378,34 @@ bool linux_guest_confirm(bool enable,void (*out)(const char *)) {
     else if(app==PACKAGE_REQUEST){memcpy(package_target,selected,sizeof selected);memcpy(package_command,command,sizeof command);}
     queue_app(app,out);return true;
 }
+static void shutdown_request(bool restart,bool force,void (*out)(const char *)) {
+    if(!running) {
+        if(restart)linux_guest_open("terminal",out);
+        else {linux_guest_clear();out(state);log_write("LINUX SIMULATION: disabled\n");}
+        return;
+    }
+    if(force) {
+        out("WARNING: forced Linux power cut; unsaved files and package changes may be lost.");
+        out("警告：强制切断 Linux，未保存的文件和软件包修改可能丢失。");
+        linux_guest_clear();log_write("LINUX SIMULATION: forced power cut\n");
+        if(restart)start(out);
+        else {state="Forced power cut / RAM cleared / disk consistency not guaranteed";out(state);}
+        return;
+    }
+    if(shutting_down){out(state);out("No automatic power cut. Use linux stop --force only if you accept data loss.");return;}
+    if(queued_command||!shell_ready||key_read!=key_write) {
+        out("Linux shell is busy; shutdown was not sent and guest RAM was retained.");
+        out("Finish or cancel the current console command, then retry. Forced power cut: linux stop --force.");
+        return;
+    }
+    out("Save application documents and finish background package/file writes before shutdown.");
+    out("Guest poweroff syncs then powers off; it does not gracefully close every application.");
+    paused=false;shutting_down=true;restart_after_shutdown=restart;shutdown_output=out;
+    state=restart?"Shutdown requested / waiting for guest power-off before restart":
+                  "Shutdown requested / waiting for guest power-off / RAM retained";
+    queued_command="poweroff";
+    out(state);log_write("LINUX SIMULATION: shutdown requested\n");
+}
 bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     if(strcmp(cmd,"linux")&&strncmp(cmd,"linux ",6))return false;
     if(!session()){out("Sign in to manage your Linux guest.");return true;}
@@ -395,16 +437,18 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     else if(!strncmp(p,"convert ",8)){package_request(p+8,false,out);}
     else if(!strncmp(p,"inspect ",8)){package_request(p+8,true,out);}
     else if(!strcmp(p,"start")||!strcmp(p,"enable")){linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"restart")){if(running)start(out);else linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"pause")){if(running){paused=true;state="Paused / guest RAM retained";}out(state);}
-    else if(!strcmp(p,"resume")){if(running){paused=false;state="Running / Linux in original RV64 interpreter";out(state);}else linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"stop")||!strcmp(p,"disable")){linux_guest_clear();out(state);log_write("LINUX SIMULATION: disabled\n");}
+    else if(!strcmp(p,"restart")||!strcmp(p,"restart --force")){shutdown_request(true,!strcmp(p,"restart --force"),out);}
+    else if(!strcmp(p,"pause")){if(shutting_down)out("Cannot pause a pending shutdown. Wait for guest power-off.");else {if(running){paused=true;state="Paused / guest RAM retained";}out(state);}}
+    else if(!strcmp(p,"resume")){if(shutting_down)out(state);else if(running){paused=false;state="Running / Linux in original RV64 interpreter";out(state);}else linux_guest_open("terminal",out);}
+    else if(!strcmp(p,"stop")||!strcmp(p,"disable")||!strcmp(p,"stop --force")||!strcmp(p,"disable --force")){
+        shutdown_request(false,!strcmp(p,"stop --force")||!strcmp(p,"disable --force"),out);}
     else if(!strncmp(p,"send ",5)){
-        if(!running||paused||confirming)out("Linux simulation is off or paused. Open a Linux app or resume first.");
+        if(shutting_down)out("Linux shutdown is pending; additional console commands were not sent.");
+        else if(!running||paused||confirming)out("Linux simulation is off or paused. Open a Linux app or resume first.");
         else if(queued_command)out("Wait for the queued Linux app before sending another command.");
         else if(strlen(p+5)+1>=sizeof keys-(key_write+sizeof keys-key_read)%sizeof keys)out("Linux input is too long; it was not sent.");
         else {for(p+=5;*p;p++)console_key((unsigned char)*p);console_key('\n');}}
-    else out("Usage: linux memory auto|MIB; linux convert TARGET|inspect FILE.deb; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND");
+    else out("Usage: linux memory auto|MIB; linux convert TARGET|inspect FILE.deb; linux apps|open APP|start|status|stats|pause|resume|enable|send COMMAND; linux stop|disable|restart [--force]");
     return true;
 }
 void linux_guest_tick(void) {
@@ -421,10 +465,10 @@ void linux_guest_tick(void) {
         /* Device-tree timebase is 10 MHz. Keep sleeping/background timers
          * alive; an idle shell is not proof that every user job has exited. */
         if(vm.time<vm.deadline&&!(vm.ie&vm.ip)) {
-            state="Idle / CPU frozen until input or the next guest timer";return;
+            if(!shutting_down)state="Idle / CPU frozen until input or the next guest timer";return;
         }
     }
-    state="Running / Linux in original RV64 interpreter";
+    if(!shutting_down)state="Running / Linux in original RV64 interpreter";
     /* Keep host input responsive even when mnOS itself runs under a slow
      * emulator. A fixed 100k-instruction interrupt handler can hold off the
      * UART long enough to overflow its FIFO during a paste. Real hardware
@@ -438,8 +482,16 @@ void linux_guest_tick(void) {
     if(memory.failed){linux_guest_clear();state="Guest memory exhausted / simulation stopped / host memory returned";log_write("LINUX GUEST: memory exhausted, stopped safely\n");return;}
     if(vm.stopped){
         bool fault=vm.stopped!=1;
+        bool restart=restart_after_shutdown&&!fault;
+        uint32_t previous_owner=owner;
+        void (*notify)(const char *)=shutdown_output;
         log_write("LINUX GUEST: stopped, cause=");log_hex(vm.cause);log_write(" pc=");log_hex(vm.pc);log_write("\n");
         linux_guest_clear();state=fault?"Guest fault / simulation off / RAM cleared":"Guest powered off / simulation off / RAM cleared";
+        if(restart&&notify&&auth_logged_in()&&auth_uid()==previous_owner) {
+            notify("Linux powered off. Starting the requested new guest session.");
+            log_write("LINUX SIMULATION: restarting after guest poweroff\n");
+            start(notify);
+        }
     } else if(shell_ready&&queued_command&&key_read==key_write) {
         const char *p=queued_command;queued_command=NULL;
         for(;*p;p++)console_key((unsigned char)*p);console_key('\n');
@@ -456,7 +508,7 @@ bool linux_guest_pixels(unsigned row,uint32_t *pixels,unsigned n) {
     return guest_read(&vm,GUEST_FB+(uint64_t)row*GUEST_WIDTH*4,pixels,(size_t)n*4);
 }
 void linux_guest_pointer(unsigned x,unsigned y,bool pressed) {
-    if(!session()||!running||paused||!graphical||x>=GUEST_WIDTH||y>=GUEST_HEIGHT)return;
+    if(!session()||!running||paused||shutting_down||!graphical||x>=GUEST_WIDTH||y>=GUEST_HEIGHT)return;
     /* Coalesce motion while the ring is full, preserving the latest button
      * state so a release cannot disappear and leave a guest drag stuck. */
     pointer_x=x;pointer_y=y;pointer_pressed=pressed;pointer_pending=true;pointer_flush();

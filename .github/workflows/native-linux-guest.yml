@@ -1,6 +1,14 @@
 name: Native GUI with real Linux guest
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'live/src/package.cpp'
+      - 'live/src/install-notice.hpp'
+      - 'live/src/mnos-locale.h'
+      - '.github/scripts/*native-guest-evidence.sh'
+      - '.github/workflows/native-linux-guest.yml'
   push:
     branches: [main]
     paths:
@@ -45,7 +53,7 @@ jobs:
           docker build -t mnos-native-builder -f native/Builder.Dockerfile .
           docker run --rm --privileged -v "$PWD/native:/native" -v "$PWD/live/src:/mnos-live-src:ro" -e MNOS_LIVE_SOURCE=/mnos-live-src -e ARCHES="$ARCH" -w /native mnos-native-builder bash -ec '
             mkdir -p build
-            make host-tests
+            make host-tests host-tools
             if ! guest/build.sh > build/guest-source-build.log 2>&1; then
               tail -100 build/guest-source-build.log
               exit 1
@@ -60,6 +68,7 @@ jobs:
             bash tests/guest_build.sh
             GUEST=1 installer/build.sh
             c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/desktop_vm.cpp -o build/desktop-vm
+            c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/linux_lifecycle_vm.cpp -o build/linux-lifecycle-vm
             c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/firmware_vm.cpp -o build/firmware-vm'
       - name: Boot firmware TPM fallback without CPU or VirtIO random devices
         if: matrix.arch == 'amd64'
@@ -68,6 +77,15 @@ jobs:
           docker run --rm -v "$PWD/native:/native" -w /native mnos-native-builder bash -ec '
             set -o pipefail
             build/firmware-vm build/desktop build/desktop 2>&1 | tee build/desktop/firmware-validation.log'
+      - name: Verify controlled Linux shutdown and persistent restart
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          devices=()
+          if [ -c /dev/kvm ]; then devices+=(--device /dev/kvm); fi
+          docker run --rm "${devices[@]}" -v "$PWD/native:/native" -w /native mnos-native-builder bash -ec '
+            set -o pipefail
+            build/linux-lifecycle-vm build/desktop/amd64/BOOTX64.EFI build/mnfs build/desktop 2>&1 | tee build/desktop/lifecycle-validation.log'
       - name: Install and execute guest Linux in the native desktop
         run: |
           set -euo pipefail
@@ -86,7 +104,12 @@ jobs:
           cp native/build/guest/DEBIAN-PACKAGES.tsv "candidate/DEBIAN-PACKAGES-$ARCH.tsv"
           cp native/build/guest/TOOLKIT-CHECK.tsv "candidate/TOOLKIT-CHECK-$ARCH.tsv"
           printf '%s\n' "$GITHUB_SHA" > "candidate/SOURCE_COMMIT-$ARCH.txt"
-          (cd native/build/desktop && tar -czf "../../../candidate/validation-$ARCH.tar.gz" -- *.log *-linux-guest*.ppm *-support.ppm)
+          (
+            cd native/build/desktop
+            evidence=( *.log *-linux-guest*.ppm *-support.ppm *-workspace*.ppm )
+            if [ "$ARCH" = amd64 ]; then evidence+=( linux-lifecycle-final.ppm ); fi
+            tar -czf "../../../candidate/validation-$ARCH.tar.gz" -- "${evidence[@]}"
+          )
           if [ "$ARCH" = amd64 ]; then
             cp native/build/guest/{SOURCES.sha256,linux.config,busybox.config} candidate/
             cp native/guest/README.md candidate/GUEST_BUILD.md
@@ -103,6 +126,8 @@ jobs:
             native/build/*.log
             native/build/desktop/*.log
             native/build/desktop/*-linux-guest*.ppm
+            native/build/desktop/*-workspace*.ppm
+            native/build/desktop/linux-lifecycle-final.ppm
             native/build/desktop/*.log.ppm
             native/build/guest-source-build.log
           retention-days: 14
@@ -138,6 +163,7 @@ jobs:
           cp release/DEBIAN-PACKAGES-amd64.tsv release/DEBIAN-PACKAGES.tsv
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM allows enrollment' evidence/firmware-validation.log
           grep -q 'FIRMWARE RNG BOOT PASS: CPU RNG and VirtIO RNG absent, TPM missing fails closed' evidence/firmware-validation.log
+          grep -q '^NATIVE LINUX LIFECYCLE PASS amd64:' evidence/lifecycle-validation.log
           tar -C evidence -czf release/native-installation-validation.tar.gz .
           rm -- release/validation-amd64.tar.gz release/validation-arm64.tar.gz
           printf '%s\n' "$GITHUB_SHA" > release/SOURCE_COMMIT.txt

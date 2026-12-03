@@ -3,10 +3,15 @@
 #define MNOS_LINUX_GUEST_H
 #include <stdbool.h>
 #include <stdint.h>
+struct mnfs;
 bool linux_guest_command(const char *, void (*)(const char *));
 bool linux_guest_open(const char *app, void (*)(const char *));
 bool linux_guest_enabled(void);
 bool linux_guest_prompting(void);
+bool linux_guest_shutdown_pending(void);
+/* Read-only guard for a normalized volume-local path. Includes ancestors of
+ * the active data image; paused/shutting-down guests still own their disk. */
+bool linux_guest_storage_busy(const struct mnfs *,const char *local_path);
 const char *linux_guest_requested_app(void);
 bool linux_guest_confirm(bool enable, void (*)(const char *));
 void linux_guest_tick(void);

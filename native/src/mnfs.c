@@ -691,6 +691,44 @@ int mnfs_rename(struct mnfs *f, const char *from, const char *to) {
     if (!e) e = set(f, target, (struct value){.block = id});
     return finish(f, t, e);
 }
+int mnfs_copy(struct mnfs *f, const char *from, const char *to) {
+    struct mnfs_stat source;
+    int e = mnfs_stat(f, from, &source); if (e) return e;
+    if (source.directory) return MN_ISDIR;
+    char name[256]; uint64_t parent, exists; struct key target;
+    e = path(f, to, true, &parent, name); if (e) return e;
+    e = directory_find(f, parent, name, &exists, &target);
+    if (e != MN_NOENT) return e ? e : MN_EXISTS;
+    struct transaction t; e = begin(f, &t); if (e) return e;
+    if (f->next_inode == UINT64_MAX) return finish(f, t, MN_NOSPC);
+    uint8_t *bytes = f->io.allocate(MNFS_BLOCK);
+    if (!bytes) return finish(f, t, MN_NOMEM);
+    uint64_t id = f->next_inode++;
+    struct value inode = {.size = source.size};
+    e = inode_write(f, id, parent, name, &inode);
+    struct key after = {source.inode, DATA, 0}; bool inclusive = true;
+    /* Walk the immutable original tree, not logical file offsets. A sparse
+     * 32 TiB file with two allocated blocks copies only those two blocks.
+     * Independently owned payload blocks keep later writes/GC unambiguous. */
+    uint64_t blocks = (source.size + MNFS_BLOCK - 1) / MNFS_BLOCK;
+    while (!e) {
+        struct entry entry; bool found = false;
+        e = next_entry(f, t.root, after, inclusive, MAX_LEVEL + 1, &entry, &found);
+        if (e || !found || entry.key.owner != source.inode ||
+            entry.key.type != DATA || entry.key.index >= blocks) break;
+        after = entry.key; inclusive = false;
+        if (!entry.value.block) continue;
+        if (!valid_block(f, entry.value.block)) { e = MN_CORRUPT; break; }
+        if (!f->io.read(f->io.context, entry.value.block, bytes)) { e = MN_IO; break; }
+        if (crc(bytes, MNFS_BLOCK) != entry.value.checksum) { e = MN_CORRUPT; break; }
+        if (entry.key.index == blocks - 1 && source.size % MNFS_BLOCK)
+            memset(bytes + source.size % MNFS_BLOCK, 0, MNFS_BLOCK - source.size % MNFS_BLOCK);
+        e = data_write(f, id, entry.key.index, bytes);
+    }
+    if (!e) e = set(f, target, (struct value){.block = id});
+    memset(bytes, 0, MNFS_BLOCK); f->io.release(bytes);
+    return finish(f, t, e);
+}
 int mnfs_snapshot(struct mnfs *f, unsigned action) {
     if (action > 2) return MN_INVALID;
     if (action == 1 && !f->snapshot) return MN_NOENT;
@@ -703,6 +741,7 @@ int mnfs_snapshot(struct mnfs *f, unsigned action) {
 const char *mnfs_error(int e) {
     static const char *errors[] = {"OK", "I/O failed; remount required", "checksum or metadata invalid",
         "out of memory", "not enough free transaction space", "not found", "already exists",
-        "not a directory", "is a directory", "directory not empty", "invalid path or range", "read-only"};
+        "not a directory", "is a directory", "directory not empty", "invalid path or range", "read-only",
+        "cross-volume operation is not supported", "file is in use; stop Linux first"};
     return e >= 0 && (size_t)e < sizeof errors / sizeof *errors ? errors[e] : "unknown error";
 }
