@@ -12,6 +12,7 @@ gpgv --keyring "$keyring" --output - "$repo/InRelease" > "$tmp/signed"
 cmp "$repo/Release" "$tmp/signed"
 bash live/update/archive-index.sh "$repo" "$keyring" > "$tmp/index.json"
 bash live/update/verify-debs.sh "$tmp/index.json" "$repo"
+bash live/update/verify-runtime-keys.sh "$repo"
 version=$(cat live/VERSION)
 [[ "$(bash live/update/catalog-version.sh "$tmp/index.json" auto)" == "$version" ]]
 jq -e --arg version "$version" '[.[] | select(.version == $version)] | length == 6' "$tmp/index.json" >/dev/null

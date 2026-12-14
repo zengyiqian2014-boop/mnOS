@@ -29,20 +29,36 @@ done
 [[ $(find incoming -type f -printf x) == xxxxxx ]]
 prior=$(mktemp -d)
 trap 'rm -rf "$prior"' EXIT
-gh release download updates-stable --pattern Packages --pattern InRelease --pattern '*.deb' --dir "$prior"
+gh release download updates-stable --pattern Packages --pattern InRelease --dir "$prior"
 # A rotation needs an independently reviewed digest of the old package index.
 # The old signing key by itself cannot authorize distribution after rotation.
 bootstrap=$(jq -er '.previous_packages_sha256 // ""' .github/runtime-release-request.json)
 bash live/update/archive-index.sh "$prior" live/keys/mnos-archive.gpg "$bootstrap" > "$prior/index.json"
-bash live/update/verify-debs.sh "$prior/index.json" "$prior"
 previous=$(bash live/update/catalog-version.sh "$prior/index.json" auto)
 dpkg --compare-versions "$version" ge "$previous" || { echo 'Refusing a runtime downgrade.' >&2; exit 1; }
-for file in "$prior"/*.deb; do
-    if [[ -e resources/${file##*/} ]]; then
-        cmp "$file" "resources/${file##*/}" || { echo 'Version conflict. Bump live/VERSION.' >&2; exit 1; }
-    else
-        cp "$file" resources/
-    fi
-done
+if [[ -n $bootstrap ]]; then
+    # mnos-runtime owns the APT keyring. Rolling back across this boundary
+    # would restore the retired key. Start a new generation for all packages.
+    jq -er '.[].version' "$prior/index.json" | while IFS= read -r old; do
+        dpkg --compare-versions "$version" gt "$old" ||
+            { echo 'A key rotation requires a new runtime version.' >&2; exit 1; }
+    done
+else
+    # Historic attachments can remain available for offline audit. Only
+    # fetch rollback candidates named by the currently authenticated index.
+    jq -er '.[].filename' "$prior/index.json" > "$prior/filenames"
+    patterns=()
+    while IFS= read -r name; do patterns+=(--pattern "$name"); done < "$prior/filenames"
+    gh release download updates-stable "${patterns[@]}" --dir "$prior"
+    bash live/update/verify-debs.sh "$prior/index.json" "$prior"
+    for file in "$prior"/*.deb; do
+        if [[ -e resources/${file##*/} ]]; then
+            cmp "$file" "resources/${file##*/}" || { echo 'Version conflict. Bump live/VERSION.' >&2; exit 1; }
+        else
+            cp "$file" resources/
+        fi
+    done
+fi
+bash live/update/verify-runtime-keys.sh resources
 bash live/update/repository.sh resources --prepare
 printf '%s\n' "$GITHUB_SHA" > resources/SOURCE_COMMIT.txt

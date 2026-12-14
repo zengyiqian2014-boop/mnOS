@@ -112,11 +112,16 @@ sign() (
 )
 bind() { export GITHUB_WORKFLOW_REF="$GH_REPO/.github/workflows/$1.yml@refs/heads/main"; }
 build() {
-    local version=$1 dest=$2 arch pkg
+    local version=$1 dest=$2 trust=${3:-$keyring} arch pkg
     mkdir -p "$tmp/pkg/DEBIAN"
     chmod 755 "$tmp/pkg/DEBIAN"
     for arch in amd64 arm64; do
         for pkg in mnos-runtime mnos-auth mnos-full; do
+            if [[ $pkg == mnos-runtime ]]; then
+                install -Dm644 "$trust" "$tmp/pkg/usr/share/keyrings/mnos-archive.gpg"
+            else
+                rm -f "$tmp/pkg/usr/share/keyrings/mnos-archive.gpg"
+            fi
             printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: QA <qa@example.invalid>\nDescription: Test package\n' \
                 "$pkg" "$version" "$arch" > "$tmp/pkg/DEBIAN/control"
             dpkg-deb -Znone --root-owner-group --build "$tmp/pkg" "$dest/${pkg}_${version}_$arch.deb" >/dev/null
@@ -133,6 +138,55 @@ done
 printf '%s\n' '2.5~preview1' > live/VERSION
 echo '{"version":"2.5~preview1"}' > .github/runtime-release-request.json
 bind resources
+# Only the independently approved index is used as the old version floor.
+# The old public key is a regular file in retired runtime packages.
+gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
+    'Former signing fixture <former@example.invalid>' ed25519 sign 1d
+former=$(gpg --batch --with-colons --list-keys former@example.invalid | awk -F: '$1=="fpr"{print $10}')
+[[ $former =~ ^[0-9A-F]{40}$ && $former != "$primary" ]]
+gpg --batch --export "$former" > "$tmp/former.gpg"
+mkdir "$tmp"/{retired,mixed,foreign}
+build 2.4.0 "$tmp/retired" "$tmp/former.gpg"
+bash live/update/repository.sh "$tmp/retired" "$former"
+reject env SOURCE=retired bash live/update/prepare-repository.sh
+rm -rf resources
+request=.github/runtime-release-request.json
+cp "$request" "$tmp/normal"
+rotation() {
+    jq --arg hash "$(sha256sum "$1/Packages" | cut -d' ' -f1)" \
+        '.previous_packages_sha256=$hash' "$tmp/normal" > "$request"
+}
+rotation "$tmp/retired"
+SOURCE=retired bash live/update/prepare-repository.sh
+[[ $(find resources -name '*.deb' | wc -l) == 6 ]]
+if grep -Fq 'Version: 2.4.0' resources/Packages; then exit 1; fi
+mv resources "$tmp/migrated"
+bash live/update/repository.sh "$tmp/migrated" "$primary"
+rotation "$tmp/migrated"
+reject env SOURCE=migrated bash live/update/prepare-repository.sh
+rm -rf resources
+cp "$tmp/normal" "$request"
+# Even when historical assets remain downloadable, the next ordinary run
+# must select only the files named by the new index.
+cp "$tmp/retired"/*.deb "$tmp/migrated/"
+SOURCE=migrated bash live/update/prepare-repository.sh
+[[ $(find resources -name '*.deb' | wc -l) == 6 ]]
+rm -rf resources
+cp "$tmp/migrated"/*.deb "$tmp/mixed/"
+bash live/update/repository.sh "$tmp/mixed" "$primary"
+printf '%s\n' "$GITHUB_SHA" > "$tmp/mixed/SOURCE_COMMIT.txt"
+reject env SOURCE=mixed bash live/update/prepare-repository.sh
+grep -q 'different archive key' "$tmp/reject.log"
+rm -rf resources
+reject bash live/update/verify-repository.sh "$tmp/mixed"
+grep -q 'different archive key' "$tmp/reject.log"
+build '2.5~preview1' "$tmp/foreign" "$tmp/former.gpg"
+cp "$tmp/foreign"/mnos-runtime_*_arm64.deb incoming/packages-arm64/
+reject bash live/update/prepare-repository.sh
+grep -q 'different archive key' "$tmp/reject.log"
+rm -rf resources
+cp "$tmp/new"/mnos-runtime_*_arm64.deb incoming/packages-arm64/
+echo 'ARCHIVE ROTATION PASS dual-architecture transition, no retired rollback, same-key versions preserved'
 reject env ATTEST=false bash live/update/prepare-repository.sh
 rm -rf resources
 printf x >> "$tmp/old/mnos-runtime_2.4.0_amd64.deb"
@@ -183,7 +237,7 @@ mkdir unsigned
 bind catalog
 export KIND=catalog
 echo '{"schema":1,"resources":[]}' > resources/catalog.json
-gpg --batch --clearsign -o resources/catalog.json.asc resources/catalog.json
+gpg --batch --local-user "$primary" --clearsign -o resources/catalog.json.asc resources/catalog.json
 printf 'QA media\n' > "$tmp/medium/mnOS-native-9.0-preview.1-amd64.iso"
 bash live/update/record-media.sh v9.0-native-preview.1 "$tmp/medium"
 jq -n --arg repo "$GH_REPO" --slurpfile pkgs "$tmp/index.json" --slurpfile media "$tmp/medium/mnos-media.json" '

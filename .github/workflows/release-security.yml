@@ -32,7 +32,7 @@ jobs:
           )
           "$RUNNER_TEMP/actionlint" -shellcheck='' .github/workflows/*.yml
           shellcheck -S warning .github/scripts/*release*.sh \
-            live/update/{archive-index,prepare-repository,verify-repository,verify-debs,repository,collect-media,record-media,publish-iso,catalog}.sh
+            live/update/{archive-index,prepare-repository,verify-repository,verify-debs,verify-runtime-keys,repository,collect-media,record-media,publish-iso,catalog}.sh
       - name: Test branch, run and reviewer requirements with offline fixtures
         run: bash .github/scripts/test-release-policy.sh
       - name: Verify both signed formats with disposable keys

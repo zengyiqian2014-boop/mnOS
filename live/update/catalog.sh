@@ -51,7 +51,7 @@ help -cn updates
 
 `--without` 后的包本次不安装，依赖冲突会停止；已安装的包不会被卸载。
 更新与回退只管理 mnOS 组件，不会用另一架构或另一系统的 ISO 覆盖当前安装。
-旧版本保留以便明确选择回退；预览版不等于经过所有硬件验证的稳定版。
+仅可回退到当前公钥对应的软件源仍提供的版本。请先用 `apt-cache policy mnos-runtime` 查看可用版本。
 EOF
 for kind in full lite patch; do
   case "$kind" in full) title='完整版 / Full';; lite) title='精简版 / Lite';; patch) title='补丁与功能包 / Packages';; esac
