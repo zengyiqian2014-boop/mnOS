@@ -1,5 +1,12 @@
 # mnOS native kernel and desktop
 
+[Standalone native installation and security notes / 自研版安装和安全说明](SECURITY.md)
+
+Build the standalone installer with `GUEST=0 sh installer/build.sh` in the
+native builder. The host kernel on both targets comes from this directory.
+The standalone images contain the mnOS GUI and native applications. Linux
+software requires the separate guest-enabled build described below.
+
 Native 0.11 includes the original C RV64GC/Sv39 machine and a real Linux
 guest with APT, Firefox ESR and an X11 application center: build with `GUEST=1` after
 `guest/build.sh` and `bash guest/build-debian.sh`. This executes Linux
@@ -167,9 +174,18 @@ with modern MMIO enabled.
 `tests/firmware_vm.cpp` boots the release EFI image under OVMF with CPU RNG disabled
 and no VirtIO RNG, verifies enrollment through TPM 2.0, then verifies refusal
 without a TPM. TPM 1.2 has protocol tests, but has not been verified on real hardware.
-No timestamp, fixed seed or predictable fallback is used. Password input is masked,
-excluded from history/serial output and cleared from temporary buffers. Failed
-authentication imposes a delay; root sessions expire after five minutes.
+No timestamp or fixed seed is accepted for creating credentials. If entropy
+is unavailable the kernel reports the non-random early stack marker in
+`kernel security`. Creating a new password remains blocked. Password input is
+masked and kept out of command history and serial output. The full phrase
+contributes to the hash, including bytes after the editable suffix. Failed
+authentication imposes a delay. Root sessions expire after five minutes.
+
+With no supported framebuffer the kernel can present the same authenticated
+session on a trusted serial port. Treat serial access as physical console
+access, even with a display attached. The terminal suppresses local command
+echo and synchronous file output on the UART. System and application
+diagnostics may still be visible there. See [limitations](SECURITY.md).
 
 | Command or operation | Permission |
 | --- | --- |

@@ -8,4 +8,6 @@
 struct csprng {uint8_t key[32];bool ready;};
 bool csprng_seed(struct csprng *,const uint8_t [32]);
 bool csprng_read(struct csprng *,uint8_t *,size_t);
+typedef bool (*entropy_reader)(uint8_t *,size_t);
+bool entropy_read(uint8_t *, size_t, entropy_reader, entropy_reader, entropy_reader);
 #endif

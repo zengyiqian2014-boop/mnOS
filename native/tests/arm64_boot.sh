@@ -28,6 +28,7 @@ run() {
     test "$(grep -c 'ARM syscall pointer rejection PASS' "$log")" = "$cores"
     test "$(grep -c 'ARM timer preemption PASS' "$log")" = "$cores"
     grep -q 'FILESYSTEM PASS: MNFS' "$log"
+    grep -q 'Stack protector: randomized, read-only' "$log"
     if [ "$firmware" = uefi ]; then grep -q 'UEFI ExitBootServices completed' "$log"; fi
     if [[ "$machine" = *acpi=on* ]]; then grep -q 'ARM platform: ACPI' "$log"; fi
     if [ "$ram" = 8G ]; then grep -q 'ARM high RAM read/write PASS' "$log"; fi

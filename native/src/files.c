@@ -137,7 +137,9 @@ static int accounts_save(const struct auth_database *db) {
     disk.writable=!disk.poisoned&&(was||!disk_locked);return e?-1:0;
 }
 static void accounts_init(void) {
-    struct auth_io io={accounts_load,accounts_save,arch_random,disk_present,arch_time};auth_init(&io);
+    struct auth_io io={accounts_load,accounts_save,arch_random,disk_present,arch_time,
+        boot.fb.pixels && boot.fb.width <= 2560 && boot.fb.height <= 1440};
+    auth_init(&io);
 }
 void files_session(void) {
     if(!auth_logged_in())return;
@@ -231,7 +233,7 @@ static char *word(char **p, bool *valid) {
     return start;
 }
 static void (*output)(const char *);
-static void emit(const char *s) { output(s); log_write("FS: "); log_write(s); log_write("\n"); }
+static void emit(const char *s) { output(s); }
 static void value(const char *label, uint64_t n) {
     char line[100], number_text[24]; number(number_text, n);
     size_t a = strlen(label), b = strlen(number_text);

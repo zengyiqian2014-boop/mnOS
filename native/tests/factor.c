@@ -15,7 +15,7 @@ static int load(struct auth_database *out) {if(!exists)return 1;*out=saved;retur
 static int save(const struct auth_database *in) {if(save_fail)return -1;saved=*in;exists=true;return 0;}
 static bool random_bytes(uint8_t *p,size_t n) {if(random_fail)return false;while(n--)*p++=(uint8_t)++entropy;return true;}
 static bool wall(uint64_t *out) {*out=utc;return !clock_fail;}
-static const struct auth_io io={load,save,random_bytes,true,wall};
+static const struct auth_io io={load,save,random_bytes,true,wall,true};
 static void print(const char *s) {snprintf(output,sizeof output,"%s",s);}
 static void command(const char *s) {assert(auth_command(s,print));}
 static void input(const char *s) {while(*s)auth_key(*s++);auth_key('\n');}
@@ -90,6 +90,14 @@ int main(void) {
     wait_retry();login("wrong-password");assert(!auth_logged_in()&&!strstr(auth_prompt(),"Authenticator"));
     wait_retry();login("Ordinary-test-491");input(recovery[1]);assert(auth_logged_in());
     command("passwd");input("Ordinary-test-491");finish();utc+=30;factor_input(secret);
+    assert(strstr(auth_prompt(),"New password"));
+    input("Temporary-password-018");assert(strstr(auth_prompt(),"Confirm"));
+    struct auth_database unchanged=saved;
+    mono+=180;assert(auth_expire(mono));
+    assert(auth_logged_in()&&!auth_prompting()&&auth_factor_enabled());
+    assert(!memcmp(&unchanged,&saved,sizeof saved)&&!*auth_input());
+    wait_retry();
+    command("passwd");input("Ordinary-test-491");finish();utc+=30;factor_input(secret);
     assert(strstr(auth_prompt(),"New password"));password("Changed-password-459");
     command("lock");login("Changed-password-459");utc+=30;factor_input(secret);assert(auth_logged_in());
     command("lock");clock_fail=true;login("Changed-password-459");input(recovery[2]);assert(auth_logged_in());clock_fail=false;
@@ -97,7 +105,12 @@ int main(void) {
     assert(!auth_logged_in()&&!memcmp(&before,&saved,sizeof before));save_fail=false;
     wait_retry();login("Changed-password-459");factor_input(secret);assert(auth_logged_in());
     command("lock");login("Changed-password-459");mono+=181;auth_tick(mono);assert(!auth_logged_in()&&!strstr(auth_prompt(),"Authenticator"));
-    wait_retry();login("Changed-password-459");input(recovery[3]);assert(auth_logged_in());
+    struct auth_io serial=io;serial.enrollment_screen=false;
+    auth_init(&serial);auth_tick(mono);login("Changed-password-459");
+    assert(!auth_logged_in()&&strstr(auth_prompt(),"Authenticator"));
+    input(recovery[3]);assert(auth_logged_in());
+    auth_init(&io);auth_tick(mono);login("Changed-password-459");utc+=30;factor_input(secret);
+    assert(auth_logged_in());
     command("2fa disable");input("Changed-password-459");finish();utc+=30;factor_input(secret);assert(!auth_factor_enabled());
     command("lock");login("Changed-password-459");assert(auth_logged_in()&&!auth_prompting());
     command("2fa enable");input("Changed-password-459");finish();assert(*auth_setup_secret());auth_key(27);assert(!*auth_setup_secret()&&!*auth_setup_uri()&&!auth_factor_enabled());

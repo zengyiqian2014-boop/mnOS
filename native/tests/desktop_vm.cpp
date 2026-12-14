@@ -571,7 +571,26 @@ int main(int argc, char **argv) {
             vm.command("kernel wallpaper 9", "Unknown instruction or invalid object");
             vm.command("kernel snapshot save /disk/invalid", "Volume must be /ram or /disk");
             m=vm.send("ker\tsec\t\n");
+            vm.wait("OUT: Stack protector: randomized, read-only",m);
             vm.wait("Session privilege: ordinary user",m);
+            // A real keyboard starts both lines. Finishing them on the UART
+            // must not cause either the input or the MNFS result to be mirrored.
+            m=vm.output.size();
+            vm.key("w");
+            vm.send("rite /ram/home/demo/local local-only-sample\n");
+            // PS/2 or VirtIO input and the UART have independent queues. Wait
+            // for a public command to finish before starting the next line,
+            // otherwise its first keystroke can land before the previous LF.
+            vm.command("whoami","CONSOLE: whoami\n");
+            vm.key("c");
+            vm.send("at /ram/home/demo/local\n");
+            vm.command("whoami","CONSOLE: whoami\n");
+            require(vm.output.find("local-only-sample",m)==std::string::npos &&
+                    vm.output.find("/ram/home/demo/local",m)==std::string::npos,
+                    "Local keyboard input or synchronous file output reached serial");
+            vm.command("cat /ram/home/demo/local","OUT: local-only-sample\n");
+            vm.command("clear","CONSOLE: clear");
+            std::cout<<"NATIVE CONSOLE PRIVACY PASS "<<arch<<std::endl;
             vm.command("kernel tools", "No native network stack, APT");
             native_workspace(vm,build,arch);
             if(arch=="amd64" && std::getenv("MNOS_TEST_SLOW_ATA")) {

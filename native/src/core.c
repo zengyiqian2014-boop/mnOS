@@ -131,10 +131,10 @@ static void parse_boot(uintptr_t address) {
     if (!boot.map)
         panic("bootloader did not supply a memory map");
 }
-void kernel_main(uintptr_t address) {
+__attribute__((no_stack_protector)) void kernel_main(uintptr_t address) {
     serial_init();
     smp_bootstrap();
-    log_write("mnOS native 0.4 / x86_64\n");
+    log_write("mnOS native / x86_64\n");
     parse_boot(address);
     uint32_t a, b, c, d;
     cpuid(0x80000000, 0, &a, &b, &c, &d);
@@ -158,6 +158,7 @@ void kernel_main(uintptr_t address) {
     ++test_passed;
     interrupts_init();
     pci_scan();
+    stack_guard_init();
     usb_init();
     power_init();
     input_init();

@@ -23,9 +23,11 @@ jobs:
       - name: Package screenshots, source identity and validation
         run: |
           mkdir -p release
-          cp native/build/desktop/mnOS-*.iso release/
+          for arch in amd64 arm64; do
+            cp "native/build/desktop/mnOS-0.4-desktop-installer-$arch.iso" "release/mnOS-native-standalone-$arch.iso"
+          done
           cp native/build/desktop/*-desktop.png native/build/desktop/*-editor.png native/build/desktop/*-installer.png native/build/desktop/*-applications.png native/build/desktop/*-terminal.png native/build/desktop/*-unicode.png release/
-          cp native/DESKTOP-RELEASE.md release/RELEASE_NOTES.md
+          cp native/SECURITY.md release/RELEASE_NOTES.md
           printf '%s\n' "$GITHUB_SHA" > release/SOURCE_COMMIT.txt
           printf 'Validation: https://github.com/%s/actions/runs/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release/PROVENANCE.txt
           (cd native/build/desktop && tar -czf ../../../release/desktop-validation.tar.gz -- *.log *.png)
@@ -44,7 +46,7 @@ jobs:
           retention-days: 14
   publish:
     needs: desktop
-    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && github.repository == 'zengyiqian2014-boop/mnOS' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -65,5 +67,5 @@ jobs:
           test "$(cat release/SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
           (cd release && sha256sum --check --strict SHA256SUMS)
           gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "mnOS Desktop 0.4 Preview 2 — Unicode、内核命令与原生界面" \
+            --title "mnOS Native Standalone ${RELEASE_TAG#v} · 自研内核和原生桌面" \
             --notes-file release/RELEASE_NOTES.md

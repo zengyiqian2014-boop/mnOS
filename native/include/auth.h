@@ -16,8 +16,10 @@ struct auth_io {
     bool (*random)(uint8_t *, size_t);
     bool persistent;
     bool (*wall_time)(uint64_t *);
+    bool enrollment_screen;
 };
 void auth_init(const struct auth_io *);
+bool auth_expire(uint64_t seconds);
 void auth_tick(uint64_t seconds);
 void auth_key(char);
 bool auth_prompting(void);
@@ -47,6 +49,11 @@ struct password_kdf {
 };
 void sha256_digest(const void *, size_t, uint8_t [32]);
 void auth_hmac_sha256(const void *, size_t, const void *, size_t, uint8_t [32]);
+/* HMAC normalizes a long key with SHA-256. Start with a zeroed prefix,
+ * absorb whole blocks, then consume it and the final editable tail once. */
+void password_absorb(struct sha256 *, const char [64]);
+void password_key(struct sha256 *, const char *, size_t, uint8_t [64]);
+void password_begin_key(struct password_kdf *,const uint8_t [64],const uint8_t [16],uint32_t);
 void password_begin(struct password_kdf *, const char *, const uint8_t [16], uint32_t);
 bool password_step(struct password_kdf *, unsigned);
 void auth_wipe(void *, size_t);

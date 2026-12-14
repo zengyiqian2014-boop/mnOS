@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "auth.h"
 #include "platform.h"
 #include "usb.h"
 bool arch_time(uint64_t *epoch) {
@@ -143,28 +142,12 @@ _Noreturn void arm_ap_main(struct cpu *c) {
     __builtin_unreachable();
 }
 void arm_input_poll(void) {
-    while (!(mmio_read(platform.uart + 0x18) & 16)) {
+    /* Match the AMD64 UART budget so serial traffic cannot monopolize a tick. */
+    for (unsigned n = 0; n < 64 && !(mmio_read(platform.uart + 0x18) & 16); ++n) {
         char c = mmio_read(platform.uart) & 255;
-        ui_key(c);
+        ui_serial_key(c);
     }
     arm_virtio_input();
-    if (!boot.fb.pixels) {
-        auth_tick(ticks / PIT_HZ);
-        static const char *prompt, *status;
-        if (prompt != auth_prompt() || status != auth_status()) {
-            prompt = auth_prompt();
-            status = auth_status();
-            log_write("AUTH: ");
-            log_write(status);
-            log_write("\nAUTH PROMPT: ");
-            log_write(prompt);
-            log_write("\n");
-        }
-        static bool signed_in;
-        if (auth_logged_in() && !signed_in)
-            files_session();
-        signed_in = auth_logged_in();
-    }
     ui_tick();
     if (boot.selftest && ticks > 30) {
         bool done = true;
@@ -201,7 +184,7 @@ bool graphics_mode(unsigned w, unsigned h) {
 const char *graphics_driver(void) {
     return boot.fb.pixels ? "UEFI GOP / ARM64 (fixed boot mode)" : "PL011 serial console";
 }
-void arm_main(void) {
+__attribute__((no_stack_protector)) void arm_main(void) {
     __asm__ volatile("msr daifset,#15");
     primary.self = &primary;
     primary.hardware_id = sys_read(mpidr_el1) & 0xff00ffffffULL;
@@ -218,6 +201,7 @@ void arm_main(void) {
     arm_irq_init();
     arm_irq_cpu();
     arm_virtio_init();
+    stack_guard_init();
     usb_init();
     files_init();
     ui_init();

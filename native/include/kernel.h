@@ -64,6 +64,10 @@ static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b, 
 }
 #endif
 bool arch_random(uint8_t *, size_t);
+void stack_guard_init(void);
+uintptr_t stack_guard_page(void);
+void memory_seal_stack_guard(void);
+const char *stack_guard_status(void);
 bool arch_time(uint64_t *);
 #ifndef __aarch64__
 void rng_pci_probe(unsigned, unsigned, unsigned, uint16_t, uint16_t);
@@ -218,6 +222,7 @@ int files_move(const char *, const char *);
 bool files_command(const char *, void (*)(const char *));
 void ui_tick(void);
 void ui_key(char);
+void ui_serial_key(char);
 void ui_pointer(int, int, bool);
 void ui_program_output(const char *);
 void ui_panic(const char *);

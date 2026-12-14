@@ -9,6 +9,10 @@ endif
 # compiler's fortification and sanitizers; only native objects undefine it.
 CFLAGS = -std=c11 -O2 -g -ffreestanding -U_FORTIFY_SOURCE -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -m64 -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -Wno-misleading-indentation -Iinclude
 CFLAGS += -DMNOS_LITE=$(if $(filter lite,$(FLAVOR)),1,0)
+# Freestanding user ELFs have a different ABI. The kernel supplies its own
+# global guard because there is no host C library or TLS to initialize one.
+KERNEL_CFLAGS = $(filter-out -fno-stack-protector,$(CFLAGS)) -fstack-protector-strong -mstack-protector-guard=global
+KERNEL_CFLAGS += -ffunction-sections -fdata-sections
 .PHONY: FORCE_FLAVOR
 FORCE_FLAVOR:
 build/flavor-config: FORCE_FLAVOR
@@ -17,9 +21,9 @@ build/flavor-config: FORCE_FLAVOR
 	@cmp -s $@.tmp $@ || cp $@.tmp $@
 SOURCES = src/core.c src/string.c src/phys.c src/memory.c src/smp.c src/interrupts.c src/devices.c src/rng.c src/block.c src/mnfs.c src/files.c src/password.c src/auth.c src/ui.c src/exec.c assets/font.c
 SOURCES += src/process.c src/usercopy.c src/file_api.c src/disk_layout.c src/text.c src/commands.c assets/icons.c src/guest.c src/guest_float.c src/guest_devices.c src/net.c src/guest_memory.c src/guest_dtb.c src/linux_guest.c
-SOURCES += src/factor.c src/clock.c src/rtc.c src/csprng.c vendor/monocypher/monocypher.c
+SOURCES += src/factor.c src/clock.c src/rtc.c src/csprng.c src/stack_guard.c vendor/monocypher/monocypher.c
 SOURCES += vendor/qrcodegen/qrcodegen.c
-SOURCES += src/uvc.c src/usb_platform.c src/usb_xhci.c
+SOURCES += src/uvc.c src/usb_platform.c src/usb_xhci.c src/history.c
 GUEST ?= 0
 ifneq ($(GUEST),0)
 ifneq ($(GUEST),1)
@@ -68,14 +72,29 @@ build/mnfs: tools/mnfs.c src/mnfs.c include/mnfs.h
 	mkdir -p build
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -Iinclude tools/mnfs.c src/mnfs.c -o $@
 
-host-tests: uvc-tests
+# Compile the same dependency once with both sanitizers for all five tests.
+# Never reuse a freestanding object in a hosted test or vice versa.
+build/host/monocypher.o: vendor/monocypher/monocypher.c vendor/monocypher/monocypher.h Makefile
+	mkdir -p build/host
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -c $< -o $@
+
+host-tests: uvc-tests build/host/monocypher.o
 	mkdir -p build
+	sh vendor/verify.sh
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/stack_guard.c src/password.c build/host/cookie.o -o build/guard-test
+	./build/guard-test seeded
+	./build/guard-test unavailable
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/history.c src/history.c src/password.c -o build/history-test
+	./build/history-test
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/passphrase.c src/password.c -lcrypto -o build/passphrase-test
+	./build/passphrase-test
 	bash tests/source_parts.sh
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/efi_reclaim.c -o build/efi-reclaim-test
 	./build/efi-reclaim-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DMNOS_HOST_BLOCK_TEST -Iinclude tests/block.c src/block.c -o build/block-test
 	./build/block-test
-	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/firmware_rng.c src/csprng.c vendor/monocypher/monocypher.c -lcrypto -o build/firmware-rng-test
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/firmware_rng.c src/csprng.c build/host/monocypher.o -lcrypto -o build/firmware-rng-test
 	./build/firmware-rng-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -frounding-math -fno-fast-math -fsanitize=address,undefined -Iinclude tests/guest_float.c src/guest_float.c -lm -o build/guest-float-test
 	./build/guest-float-test
@@ -97,25 +116,29 @@ host-tests: uvc-tests
 	./build/exec-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DMNOS_HOST_PROCESS_TEST -Iinclude tests/process.c src/process.c src/exec.c src/usercopy.c -o build/process-test
 	./build/process-test
-	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/file_api.c src/file_api.c src/disk_layout.c src/usercopy.c src/files.c src/mnfs.c src/auth.c src/password.c src/factor.c vendor/monocypher/monocypher.c -o build/file-api-test
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/file_api.c src/file_api.c src/disk_layout.c src/usercopy.c src/files.c src/mnfs.c src/auth.c src/password.c src/factor.c build/host/monocypher.o -o build/file-api-test
 	./build/file-api-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/phys.c src/phys.c -o build/phys-test
 	./build/phys-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/mnfs.c src/mnfs.c -o build/mnfs-test
 	./build/mnfs-test
-	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/auth.c src/auth.c src/password.c src/factor.c vendor/monocypher/monocypher.c -o build/auth-test
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/auth.c src/auth.c src/password.c src/factor.c build/host/monocypher.o -o build/auth-test
 	./build/auth-test
-	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/factor.c src/auth.c src/password.c src/factor.c src/clock.c vendor/monocypher/monocypher.c -lcrypto -o build/factor-test
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/factor.c src/auth.c src/password.c src/factor.c src/clock.c build/host/monocypher.o -lcrypto -o build/factor-test
 	./build/factor-test
-	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -DMNOS_LITE=1 -Iinclude tests/lite_auth.c src/auth.c src/password.c src/factor.c src/clock.c vendor/monocypher/monocypher.c -lcrypto -o build/lite-auth-test
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -DMNOS_LITE=1 -Iinclude tests/lite_auth.c src/auth.c src/password.c src/factor.c src/clock.c build/host/monocypher.o -lcrypto -o build/lite-auth-test
 	./build/lite-auth-test
 
 build/mnos.elf: $(OBJECTS) linker.ld build/guest-config
-	$(LD) -nostdlib -z max-page-size=0x1000 -T linker.ld -o $@ $(OBJECTS)
+	$(LD) -nostdlib --gc-sections -z max-page-size=0x1000 -T linker.ld -o $@ $(OBJECTS)
 
 build/%.o: %.c build/flavor-config include/kernel.h include/boot_layout.h include/phys.h include/mnfs.h include/block.h include/auth.h include/factor.h include/clock.h include/exec.h include/process.h include/file_api.h include/usercopy.h include/user_mapping.h include/font.h include/icons.h include/commands.h include/guest.h include/guest_float.h include/guest_devices.h include/net.h include/guest_memory.h include/linux_guest.h include/uvc.h include/usb.h include/usb_platform.h
 	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(patsubst %.c,build/%.o,$(SOURCES)): Makefile
+build/src/ui.o build/src/history.o: include/history.h
+build/src/csprng.o build/src/devices.o build/src/rng.o: include/csprng.h include/entropy.h
 
 .PHONY: uvc-tests
 uvc-tests:
@@ -126,7 +149,7 @@ uvc-tests:
 
 build/vendor/qrcodegen/qrcodegen.o: vendor/qrcodegen/qrcodegen.c vendor/qrcodegen/qrcodegen.h
 	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Iinclude/freestanding -c $< -o $@
+	$(CC) $(KERNEL_CFLAGS) -Iinclude/freestanding -c $< -o $@
 
 build/%.o: src/%.S
 	mkdir -p $(dir $@)
@@ -134,4 +157,4 @@ build/%.o: src/%.S
 
 build/desktop/kernel-x86_64.elf: $(OBJECTS) linker.ld build/guest-config
 	mkdir -p build/desktop
-	$(LD) -nostdlib -z max-page-size=0x1000 --defsym=native_efi_link=1 -e efi_kernel_entry -T linker.ld -o $@ $(OBJECTS)
+	$(LD) -nostdlib --gc-sections -z max-page-size=0x1000 --defsym=native_efi_link=1 -e efi_kernel_entry -T linker.ld -o $@ $(OBJECTS)

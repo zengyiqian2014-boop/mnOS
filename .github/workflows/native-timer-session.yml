@@ -44,6 +44,7 @@ jobs:
               set -o pipefail
               build/native-timer-session build/timer-session 600 2>&1 | tee build/timer-session/test.log
               grep -q "OUTER QEMU amd64 phase 1 accelerator KVM" build/timer-session/test.log
+              grep -q "TIMER TEARDOWN PASS:" build/timer-session/test.log
               grep -q "TIMER SESSION PASS: 600 seconds" build/timer-session/test.log'
       - uses: actions/upload-artifact@v4
         if: always()

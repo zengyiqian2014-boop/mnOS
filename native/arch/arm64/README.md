@@ -92,11 +92,12 @@ Native VirtIO drivers currently use modern **MMIO**, not PCI transports. FDT
 enumerates them. Generic PCI ECAM from FDT or ACPI MCFG also supports the new
 [native xHCI/UVC camera driver](../../USB.md), using firmware-assigned BARs.
 ACPI-only platforms can boot and use GOP/serial, but do not yet have an AML
-interpreter or native PCI block/input drivers. They may seed a
-4-KiB, one-use password-salt pool from the UEFI RNG protocol before handoff.
-Each consumed byte is erased; pool exhaustion or unavailable entropy refuses
-new password hashes. FDT VirtIO RNG requests check returned byte counts and can
-replenish entropy. No timestamps or fixed seeds substitute for randomness.
+interpreter or native PCI block/input drivers. Before handoff, the UEFI loader
+can take a 256-bit seed from firmware RNG or TPM GetRandom. It initializes a
+rekeying ChaCha20 generator and erases the seed. The kernel tries VirtIO MMIO,
+the seeded generator and then CPU RNDR. It rejects short completions, constant
+samples and repeated words. With no trusted source it refuses to create
+passwords and reports reduced stack protection. See [security notes](../../SECURITY.md).
 
 The shared original process manager runs multiple static native C executables
 from MNFS at EL0, each with private RX code, RW/NX data/stack and translation

@@ -164,9 +164,10 @@ kernel test
 
 kernel security
 Session and protection status
-Read-only: current UID, root status and architecture protection state.
-Native pages use W^X and user/kernel isolation. Disks are not encrypted;
-the desktop is kernel-resident. This report is not a security audit.
+Shows your UID, privilege and page protections. The kernel stack guard
+is read-only after boot. 'terminator only' means no secure random seed
+was available. Check your CPU, firmware TPM/RNG or VirtIO RNG.
+The desktop runs in the kernel. The disk is unencrypted.
 Example:
 kernel security
 
@@ -397,10 +398,12 @@ exit
 
 [kernel] passwd [NAME]
 Change an account password
-Ordinary users change only their own password after current-password
-verification. Root can select an existing account. New passwords are
-entered twice, never as command arguments. A damaged/read-only store
-or unavailable secure entropy causes an error, not silent success.
+Verify your current password and finish the change within 3 minutes.
+Root can select an existing account unless it has 2FA enabled.
+Enter the new password twice at the prompts. Use at least 12 printable
+ASCII characters and two character types. All characters count, even
+past 128. Backspacing beyond the editable tail requires re-entry.
+The password is never a command argument.
 Example:
 passwd
 
@@ -422,8 +425,8 @@ lock
 
 [kernel] clear
 Clear terminal output
-No root required. Clears only visible output/scrollback; does not erase
-files or the current boot's serial diagnostic log.
+Wipes terminal scrollback in memory. Session changes do this as well.
+Files and data already sent to a serial console are unaffected.
 Example:
 clear
 

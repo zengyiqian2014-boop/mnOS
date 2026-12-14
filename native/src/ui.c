@@ -4,6 +4,7 @@
 #include "mnfs.h"
 #include "process.h"
 #include "font.h"
+#include "history.h"
 #include "icons.h"
 #include "commands.h"
 #include "linux_guest.h"
@@ -25,8 +26,11 @@ static uint64_t uptime_seconds(void) {
         elapsed_ms=current-clock_origin_ms;
     return elapsed_ms/1000;
 }
-static char command[256], history[512][240];
-static unsigned command_length, history_count, history_scroll, terminal_rows = 16;
+static char command[256];
+static struct history history;
+static unsigned command_length, terminal_rows = 16;
+static size_t command_excess;
+static bool keyboard_line, local_output;
 static unsigned wallpaper;
 static char setting_status[100];
 static bool setting_guest_status;
@@ -168,27 +172,24 @@ static void line(int x, int y, int w, const char *label, const char *value) {
     rect(x, y + 34, w, 1, 0x2c3641);
 }
 static void add_line(const char *s) {
-    log_write("OUT: "); log_write(s); log_write("\n");
+    if (!local_output) { log_write("OUT: "); log_write(s); log_write("\n"); }
     size_t length = strlen(s), p = 0;
     do {
-        if (history_count == ARRAY_SIZE(history)) {
-            for (unsigned i = 1; i < history_count; i++)
-                memcpy(history[i-1], history[i], sizeof history[i]);
-            history_count--;
-        }
         size_t start = p, end = p;
         unsigned advance = 0;
         while (p < length) {
             size_t next = p;
             uint32_t c = font_decode(s,length,&next);
             unsigned a = font_advance(font_find(c,FONT_MONO18),FONT_MONO18);
-            if (p > start && (next-start >= sizeof history[0] || advance+a > 64*11*64)) break;
+            if (p > start && (next-start >= HISTORY_BYTES || advance+a > 64*11*64)) break;
             advance += a; p = next; end = p;
         }
-        memcpy(history[history_count],s+start,end-start);
-        history[history_count++][end-start]=0;
+        history_push(&history, s + start, end - start);
     } while (p < length);
-    history_scroll = 0;
+}
+static void add_file_line(const char *s) {
+    add_line(s);
+    if (!local_output) { log_write("FS: "); log_write(s); log_write("\n"); }
 }
 static void add_number(const char *label, uint64_t n) {
     char row[100], num[24];
@@ -341,6 +342,7 @@ static void kernel_command(const char *cmd) {
         add_number("Task 1 switches: ", tasks[1].switches);
     } else if (streq(cmd,"security")) {
         add_line("W^X / NX / separate user page tables; kernel-resident desktop.");
+        add_line(stack_guard_status());
         add_number("Session UID: ",auth_uid());
         add_line(auth_admin()?"Session privilege: root":"Session privilege: ordinary user");
 #ifndef __aarch64__
@@ -393,17 +395,30 @@ static void kernel_command(const char *cmd) {
     else if (!strncmp(cmd,"wallpaper ",10) && cmd[10]>='0' && cmd[10]<='2' && !cmd[11]) {
         change_wallpaper(cmd[10]-'0'); add_line("Wallpaper applied.");
     } else if (streq(cmd,"save-settings")) {save_settings(); add_line(setting_status);}
-    else if (streq(cmd,"disk") || streq(cmd,"disk status")) files_command("fs",add_line);
+    else if (streq(cmd,"disk") || streq(cmd,"disk status")) files_command("fs",add_file_line);
     else if (streq(cmd,"tools") || !strncmp(cmd,"tools ",6)) tools_help(cmd);
-    else if (streq(cmd,"clear")) {history_count=history_scroll=0;}
-    else if (streq(cmd,"reboot") || streq(cmd,"shutdown")) power_dialog=true;
-    else if (!files_command(cmd,add_line)) add_line("Unknown instruction or invalid object. Type help COMMAND or kernel help.");
+    else if (streq(cmd,"clear")) history_clear(&history);
+    else if (streq(cmd,"reboot") || streq(cmd,"shutdown")) {
+        power_dialog=true;
+        if (!ready) add_line("Power menu. R reboots, S powers off, Esc cancels.");
+    }
+    else if (!files_command(cmd,add_file_line)) add_line("Unknown instruction or invalid object. Type help COMMAND or kernel help.");
+}
+static void discard_command(void) {
+    auth_wipe(command, sizeof command);
+    command_length = command_excess = 0;
+    keyboard_line = false;
 }
 static void execute(void) {
+    if (command_excess) {
+        add_line("Command too long. Nothing was executed.");
+        discard_command();
+        return;
+    }
     while(command_length && command[command_length-1]==' ') command[--command_length]=0;
     size_t skip=0;while(command[skip]==' ')skip++;
     if(skip){for(size_t i=skip;i<=command_length;i++)command[i-skip]=command[i];command_length-=skip;}
-    unsigned before=history_count;
+    uint64_t before = history.written;
     add_line(command);
     const char *instruction=command;
     if(streq(command,"kernel")) instruction="";
@@ -411,9 +426,9 @@ static void execute(void) {
     if(command_length) kernel_command(instruction);
     /* Long manuals start at their first line instead of discarding the beginning. */
     if(!strncmp(instruction,"help",4) || streq(command,"kernel"))
-        history_scroll=history_count>before+terminal_rows?history_count-before-terminal_rows:0;
-    log_write("CONSOLE: ");log_write(command);log_write("\n");
-    command_length=0;command[0]=0;
+        history_reveal(&history, before, terminal_rows);
+    if (!local_output) { log_write("CONSOLE: ");log_write(command);log_write("\n"); }
+    discard_command();
 }
 /* Original kernel-resident desktop: independent windows and a shared canvas.
  * Apps use the same authenticated MNFS service as the native file syscall. */
@@ -504,6 +519,7 @@ static void button(int x, int y, int w, const char *label, bool on) {
     text(x + 10, y + 1, label, 18, on ? ACCENT : FG);
 }
 static void focus_app(int app) {
+    if (!ready) return;
     page = app;
     windows[app].open = true;
     windows[app].minimized = false;
@@ -1116,14 +1132,15 @@ static void window_content(unsigned app) {
         text_fit(x + 14, y + 5, auth_name(), FONT_MONO18, ACCENT, w - 28);
         unsigned max = (unsigned)(v->h - 174) / 25;
         terminal_rows = max;
-        unsigned end = history_count > history_scroll ? history_count-history_scroll : 0;
+        unsigned end = history.count > history.scroll ? history.count-history.scroll : 0;
         unsigned start = end > max ? end-max : 0;
         for (unsigned i = start; i < end; i++) {
-            text_fit(x + 14, y + 40 + (int)(i - start) * 25, history[i], FONT_MONO18, FG, w - 28);
+            text_fit(x + 14, y + 40 + (int)(i - start) * 25, history_line(&history, i), FONT_MONO18, FG, w - 28);
         }
         text(x + 14, v->y + v->h - 61, ">", FONT_MONO18, ACCENT);
         size_t view = (size_t)(w - 65) / text_width("M", FONT_MONO18);
-        const char *visible = command_length > view ? command + command_length - view : command;
+        const char *visible = command_excess ? "Command too long" :
+            command_length > view ? command + command_length - view : command;
         text(x + 36, v->y + v->h - 61, visible, FONT_MONO18, FG);
         rect(x + 36 + text_width(visible, FONT_MONO18), v->y + v->h - 57, 1, 20, ACCENT);
     } else if (app == 5) {
@@ -1340,12 +1357,14 @@ void ui_init(void) {
         clock_origin_ms=usb_millis();
         clock_started=true;
     }
-    if (!boot.fb.pixels)
+    if (!boot.fb.pixels || boot.fb.width > 2560 || boot.fb.height > 1440) {
+        ready = false;
+        page = 4;
+        log_write("CONSOLE: serial terminal, graphical display unavailable\n");
         return;
+    }
     width = (int)boot.fb.width;
     height = (int)boot.fb.height;
-    if (width > 2560 || height > 1440)
-        return;
     int w = width > 1100 ? 900 : width - 176, h = height > 740 ? 590 : height - 104;
     for (unsigned i = 0; i < APP_COUNT; i++) {
         windows[i].x = (width > 1100 ? (width - w) / 2 : 144) + (int)(i % 3) * 12;
@@ -1364,32 +1383,20 @@ void ui_init(void) {
     dirty = true;
     draw();
 }
-void ui_tick(void) {
-    if (!ready)
-        return;
-    const uint64_t seconds=uptime_seconds();
-    if (*notice && seconds >= notice_until) {
-        notice[0] = 0;
-        dirty = true;
-    }
-    auth_tick(seconds);
-    if(!auth_logged_in()&&camera_active())camera_stop();
-    usb_poll();
-    static uint64_t last_camera_frame;
-    if(last_camera_frame!=camera_frames()->sequence){last_camera_frame=camera_frames()->sequence;if(windows[5].open)dirty=true;}
+static void sync_session(void) {
     process_session_check();
     static uint32_t last_user = UINT32_MAX;
     if (auth_uid() != last_user) {
         if(camera_active())camera_stop();
         linux_guest_clear();
         last_user = auth_uid();
-        history_count = 0;
-        auth_wipe(command, sizeof command);
-        command_length = 0;
+        history_clear(&history);
+        discard_command();
         auth_wipe(edit_buffer, sizeof edit_buffer);
         edit_size = edit_cursor = edit_scroll = 0;
         edit_changed = false;
-        edit_path[0] = 0;
+        auth_wipe(edit_path, sizeof edit_path);
+        auth_wipe(folder, sizeof folder);
         edit_inode = 0; edit_volume = NULL;
         clear_clipboard();
         auth_wipe(&dialog_item, sizeof dialog_item);
@@ -1400,15 +1407,22 @@ void ui_tick(void) {
         dialog_len = 0; dialog_replace = false; file_click_row = -1;
         wallpaper = 0;
         power_dialog = false;
-        menu_open = false;
+        menu_open = dragging = false;
         dialog = 0;
-        notice[0] = 0;
+        auth_wipe(search, sizeof search);
+        search_len = 0;
+        auth_wipe(notice, sizeof notice);
+        auth_wipe(setting_status, sizeof setting_status);
+        setting_guest_status = false;
         for (unsigned i = 0; i < APP_COUNT; i++) {
             windows[i].open = false;
             windows[i].minimized = false;
         }
-        if (auth_logged_in()) {
-            files_session();
+        if (auth_logged_in()) files_session();
+        if (!ready) {
+            page = 4;
+            if (auth_logged_in()) log_write("SERIAL READY: native terminal / " MNOS_ARCH "\n");
+        } else if (auth_logged_in()) {
             ui_load_settings();
             const char *p = "/disk";
             home_folder(files_volume(&p) != NULL);
@@ -1420,6 +1434,18 @@ void ui_tick(void) {
         }
         dirty = true;
     }
+}
+void ui_tick(void) {
+    const uint64_t seconds=uptime_seconds();
+    if (*notice && seconds >= notice_until) {
+        notice[0] = 0;
+        dirty = true;
+    }
+    auth_tick(seconds);
+    sync_session();
+    usb_poll();
+    static uint64_t last_camera_frame;
+    if(last_camera_frame!=camera_frames()->sequence){last_camera_frame=camera_frames()->sequence;if(windows[5].open)dirty=true;}
     static const char *last_prompt, *last_status;
     if (last_prompt != auth_prompt() || last_status != auth_status()) {
         last_prompt = auth_prompt();
@@ -1432,6 +1458,7 @@ void ui_tick(void) {
         log_write("\n");
     }
     linux_guest_tick();
+    if (!ready) return;
     // Keep the foreground guest responsive without repainting the entire
     // desktop ten times a second while the host terminal/settings are focused.
     // Background windows still refresh with the normal one-second clock tick.
@@ -1445,7 +1472,12 @@ void ui_tick(void) {
         cursor();
     }
 }
-void ui_key(char key) {
+static void dispatch_key(char key, bool serial) {
+    /* Expire before consuming a queued command, even after a slow timer tick.
+     * A previous byte in the same UART batch may have changed the session. */
+    bool expired = auth_expire(uptime_seconds());
+    sync_session();
+    if (expired) return;
     if (auth_prompting()) {
         auth_key(key);
         dirty = true;
@@ -1496,6 +1528,7 @@ void ui_key(char key) {
         return;
     }
     if (k >= 0x81 && k <= 0x87) {
+        if (!ready) return;
         focus_app(k - 0x81);
         if (page == 1)
             refresh_files();
@@ -1581,18 +1614,29 @@ void ui_key(char key) {
         return;
     }
     if (page == 4) {
+        if (k == 0x92) {if (history.scroll + terminal_rows < history.count) ++history.scroll; return;}
+        if (k == 0x93) {if (history.scroll) --history.scroll; return;}
+        /* Do not mirror a keyboard command or its synchronous output to UART.
+         * A serial newline must not turn a partially local line public. */
+        if (!serial) keyboard_line = true;
+        local_output = keyboard_line;
         if (key == '\n' || key == '\r')
             execute();
-        else if (k == 0x92) {if(history_scroll+1<history_count) history_scroll++;}
-        else if (k == 0x93) {if(history_scroll) history_scroll--;}
-        else if (key == '\t') {command_complete(command,sizeof command,add_line);command_length=strlen(command);}
+        else if (key == 27) discard_command();
+        else if (key == '\t' && !command_excess) {command_complete(command,sizeof command,add_line);command_length=strlen(command);}
         else if (key == '\b' || key == 127) {
-            if (command_length)
+            if (command_excess) --command_excess;
+            else if (command_length)
                 command[--command_length] = 0;
-        } else if (key >= 32 && key < 127 && command_length < sizeof command - 1) {
-            command[command_length++] = key;
-            command[command_length] = 0;
+        } else if (key >= 32 && key < 127) {
+            if (command_length == sizeof command - 1) {
+                if (command_excess < SIZE_MAX) ++command_excess;
+            } else {
+                command[command_length++] = key;
+                command[command_length] = 0;
+            }
         }
+        local_output = false;
         return;
     }
     if (page == 1) {
@@ -1666,7 +1710,15 @@ void ui_key(char key) {
         search[0] = 0;
     }
 }
+void ui_key(char key) { dispatch_key(key, false); }
+void ui_serial_key(char key) { dispatch_key(key, true); }
 void ui_pointer(int x, int y, bool pressed) {
+    if (!ready) return;
+    if (pressed) {
+        bool expired = auth_expire(uptime_seconds());
+        sync_session();
+        if (expired) return;
+    }
     if (x < 0)
         x = 0;
     if (y < 0)

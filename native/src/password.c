@@ -66,20 +66,68 @@ void auth_hmac_sha256(const void *secret,size_t length,const void *data,size_t n
     init(&p.outer);update(&p.outer,pad,64);hmac(&p,data,n,out);
     auth_wipe(&p,sizeof p);auth_wipe(key,sizeof key);auth_wipe(pad,sizeof pad);
 }
-void password_begin(struct password_kdf *p,const char *password,const uint8_t salt[16],uint32_t rounds) {
-    memset(p,0,sizeof *p);uint8_t key[64]={0},pad[64],message[20];size_t n=strlen(password);
-    if(n>64) sha256_digest(password,n,key);else memcpy(key,password,n);
+void password_absorb(struct sha256 *prefix, const char block[64]) {
+    if (!prefix->bytes) init(prefix);
+    update(prefix, block, 64);
+    /* update consumed an entire block. Retain only the hash state. */
+    auth_wipe(prefix->block, sizeof prefix->block);
+}
+void password_key(struct sha256 *prefix, const char *tail, size_t n, uint8_t key[64]) {
+    memset(key, 0, 64);
+    if (prefix->bytes) {
+        update(prefix, tail, n);
+        finish(prefix, key);
+    } else if (n > 64) {
+        sha256_digest(tail, n, key);
+    } else {
+        memcpy(key, tail, n);
+    }
+}
+void password_begin_key(struct password_kdf *p,const uint8_t key[64],const uint8_t salt[16],uint32_t rounds) {
+    memset(p,0,sizeof *p);uint8_t pad[64],message[20];
     for(unsigned i=0;i<64;++i) pad[i]=key[i]^0x36;
     init(&p->inner);update(&p->inner,pad,64);
     for(unsigned i=0;i<64;++i) pad[i]=key[i]^0x5c;
     init(&p->outer);update(&p->outer,pad,64);
     memcpy(message,salt,16);memset(message+16,0,4);message[19]=1;
     hmac(p,message,20,p->u);memcpy(p->result,p->u,32);p->done=1;p->rounds=rounds;
-    auth_wipe(key,sizeof key);auth_wipe(pad,sizeof pad);auth_wipe(message,sizeof message);
+    auth_wipe(pad,sizeof pad);auth_wipe(message,sizeof message);
+}
+void password_begin(struct password_kdf *p,const char *password,const uint8_t salt[16],uint32_t rounds) {
+    struct sha256 prefix = {0};
+    uint8_t key[64];
+    password_key(&prefix, password, strlen(password), key);
+    password_begin_key(p, key, salt, rounds);
+    auth_wipe(key, sizeof key);
+}
+static void store_digest(uint8_t out[32], const uint32_t state[8]) {
+    for (unsigned i = 0; i < 8; ++i) {
+        out[4*i] = state[i] >> 24;
+        out[4*i+1] = state[i] >> 16;
+        out[4*i+2] = state[i] >> 8;
+        out[4*i+3] = state[i];
+    }
+}
+/* After U1 every PBKDF2 input is one 32-byte digest. Both inner and outer
+ * SHA-256 blocks have identical padding and a bit length of (64+32)*8.
+ * Only the chaining state and the first half of the block change. */
+static void password_round(struct password_kdf *p) {
+    struct sha256 s;
+    memcpy(s.h, p->inner.h, sizeof s.h);
+    memcpy(s.block, p->u, 32);
+    memset(s.block + 32, 0, 32);
+    s.block[32] = 0x80;
+    s.block[62] = 3;
+    compress(&s);
+    store_digest(s.block, s.h);
+    memcpy(s.h, p->outer.h, sizeof s.h);
+    compress(&s);
+    store_digest(p->u, s.h);
+    auth_wipe(&s, sizeof s);
 }
 bool password_step(struct password_kdf *p,unsigned budget) {
     while(budget-- && p->done<p->rounds) {
-        hmac(p,p->u,32,p->u);for(unsigned i=0;i<32;++i) p->result[i]^=p->u[i];++p->done;
+        password_round(p);for(unsigned i=0;i<32;++i) p->result[i]^=p->u[i];++p->done;
     }
     return p->done>=p->rounds;
 }

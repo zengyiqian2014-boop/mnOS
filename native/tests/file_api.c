@@ -13,6 +13,7 @@
 #include <string.h>
 #include <inttypes.h>
 static uint8_t disk_image[16u << 20], memory[3][4096];
+struct boot_info boot;
 static unsigned writes, salt, pools_used;
 static bool io_fail;
 static bool guest_busy;

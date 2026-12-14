@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Check emitted code as well as compiler flags, including the EFI cookie ABI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { echo "Native kernel protection check failed: $*" >&2; exit 1; }
+case "${1:-}" in
+    amd64)    objects=build/src; suffix=o; image=build/desktop/kernel-x86_64.elf ;;
+    arm64)    objects=build/arm64/pe/src; suffix=obj; image=build/arm64/BOOTAA64.EFI ;;
+    arm64-elf) objects=build/arm64/elf/src; suffix=o; image=build/arm64/mnos.elf ;;
+    amd64-elf) objects=build/src; suffix=o; image=build/mnos.elf ;;
+    *) fail 'expected amd64, arm64, amd64-elf or arm64-elf' ;;
+esac
+test -s "$image" || fail "missing $image"
+if [[ $suffix == obj ]]; then
+    guard=__security_cookie
+    check=__security_check_cookie
+    symbols=$(awk '$1 ~ /^[0-9a-fA-F]+:[0-9a-fA-F]+$/ {print $2}' "$image.map")
+    grep -Eq '[[:space:]]__security_cookie[[:space:]]+[0-9a-fA-F]+000[[:space:]]' "$image.map" ||
+        fail "$image cookie alignment"
+else
+    guard=__stack_chk_guard
+    check=__stack_chk_fail
+    table=$(llvm-nm-19 --defined-only --print-size "$image")
+    grep -Eq '^[0-9a-fA-F]+000 0*1000 D __stack_chk_guard$' <<<"$table" ||
+        fail "$image guard size or alignment"
+    symbols=$(awk '{print $4}' <<<"$table")
+fi
+for unit in auth password factor files file_api mnfs process ui; do
+    refs=$(llvm-nm-19 --undefined-only "$objects/$unit.$suffix" | awk '{print $2}')
+    for symbol in "$guard" "$check"; do
+        grep -Fxq "$symbol" <<<"$refs" || fail "$objects/$unit.$suffix missing $symbol"
+    done
+done
+for symbol in "$guard" "$check" stack_guard_init memory_seal_stack_guard; do
+    grep -Fxq "$symbol" <<<"$symbols" || fail "$image missing $symbol"
+done
+if grep -Eq '^crypto_(eddsa|ed25519|x25519|argon2)' <<<"$symbols"; then
+    fail "$image retains unused cryptographic algorithms"
+fi
+echo "NATIVE PROTECTION PASS $1: protected kernel objects, aligned guard, seal and failure handler, unused signing code removed"

@@ -74,6 +74,23 @@ void arm_map(uint64_t *root, uint64_t va, uint64_t pa, uint64_t flags) {
         root = table(&root[(va >> shift) & 511], shift - 9);
     root[(va >> 12) & 511] = (pa & ADDR) | flags | 3;
 }
+/* The boot CPU is the only CPU running. Only AP[2] changes on an existing
+ * normal-memory page. Never split a live block or change the output address. */
+void memory_seal_stack_guard(void) {
+    uintptr_t addr = stack_guard_page();
+    uint64_t *level = (void *)arm_root;
+    for (unsigned shift = 39; shift > 12; shift -= 9) {
+        uint64_t entry = level[(addr >> shift) & 511];
+        if ((entry & 3) != 3) panic("stack guard needs a 4 KiB mapping");
+        level = (void *)(entry & ADDR);
+    }
+    volatile uint64_t *leaf = &level[(addr >> 12) & 511];
+    uint64_t expected = addr | RAM | PXN | UXN | 3;
+    if (*leaf != expected) panic("unexpected stack guard permissions");
+    *leaf = expected | RO;
+    __asm__ volatile("dsb ishst; tlbi vaae1, %0; dsb ish; isb" :: "r"(addr >> 12) : "memory");
+    if (*leaf != (expected | RO)) panic("stack guard page not sealed");
+}
 static void region(uint64_t start, uint64_t size, uint64_t flags) {
     uint64_t end = start + size;
     if (end < start || end > physical.limit)
@@ -177,6 +194,14 @@ void memory_init(void) {
     if(platform.rtc)region(platform.rtc,4096,DEVICE);
     if (boot.fb.pixels)
         region((uintptr_t)boot.fb.pixels, (uint64_t)boot.fb.pitch * boot.fb.height, DEVICE);
+    /* The cookie lives in a dedicated writable page until RNG initialization.
+     * Reserve its final leaf before switching on the MMU, even for large images. */
+    uintptr_t cookie = stack_guard_page();
+    if (cookie % PAGE || cookie < platform.image_start || cookie >= platform.image_end ||
+        (cookie >= platform.text_start && cookie < platform.text_end) ||
+        (cookie >= platform.ro_start && cookie < platform.ro_end))
+        panic("invalid stack guard page");
+    arm_map((void *)arm_root, cookie, cookie, RAM | PXN | UXN);
     /* Every root shares the heap's lower tables before task roots are cloned. */
     arm_map((void *)arm_root, heap_next, page_alloc(), RAM | PXN | UXN);
     heap_next += 2 * PAGE;

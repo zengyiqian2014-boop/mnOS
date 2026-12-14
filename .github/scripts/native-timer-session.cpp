@@ -68,7 +68,24 @@ int main(int argc,char **argv) {
             require(busy_at!=std::string::npos&&
                     std::stoull(vm.output.substr(busy_at+busy.size()))>=static_cast<uint64_t>(seconds)*500,
                     "Synthetic load did not keep the interpreter busy");
-            vm.command("linux stop","Stopped / guest RAM cleared",30);
+            // The diagnostic executes a never-ending RV64 loop. It has no
+            // shell to receive poweroff and no filesystem to flush. Normal
+            // stop must still protect this busy session. Only this disposable
+            // fixture may explicitly force a power cut to end the load.
+            const auto stop_mark=vm.output.size();
+            vm.command("linux stop","Linux shell is busy; shutdown was not sent and guest RAM was retained.",30);
+            vm.command("linux stats","Counters cover this guest session",30);
+            const auto after_stop=vm.output.find(counter,stop_mark);
+            require(after_stop!=std::string::npos&&
+                    std::stoull(vm.output.substr(after_stop+counter.size()))>
+                    std::stoull(vm.output.substr(at+counter.size())),
+                    "Ordinary stop interrupted the synthetic load");
+            const auto forced=vm.send("linux stop --force\n");
+            vm.wait("WARNING: forced Linux power cut",forced,30);
+            vm.wait("LINUX SIMULATION: forced power cut",forced,30);
+            vm.command("linux status","Forced power cut / RAM cleared / disk consistency not guaranteed",30);
+            vm.wait("OUT: Host pages currently used in MiB:\nOUT: 0\n",forced,30);
+            std::cout<<"TIMER TEARDOWN PASS: busy refusal, continued execution and explicit force"<<std::endl;
             for(unsigned round=0;round<4;++round) {
                 vm.page_key("f5",4);
                 vm.command("kernel su","Root password:",30);

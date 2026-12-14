@@ -294,7 +294,7 @@ struct irq_frame *irq_dispatch(struct irq_frame *f) {
         if (!cpu_this()->index) {
             /* Drain a bounded UART batch. One byte per tick loses pasted
              * commands when guest execution makes a timer handler longer. */
-            for(unsigned n=0;n<64&&(inb(0x3fd)&1);++n)ui_key((char)inb(0x3f8));
+            for(unsigned n=0;n<64&&(inb(0x3fd)&1);++n)ui_serial_key((char)inb(0x3f8));
             ui_tick();
         }
         if (ticks == 30) {

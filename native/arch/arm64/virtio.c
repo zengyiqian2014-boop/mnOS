@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "block.h"
+#include "csprng.h"
 #include "platform.h"
 #define QN 8
 struct descriptor {
@@ -33,6 +34,8 @@ struct device {
 static struct device *devices, *rng;
 static unsigned transfer_lock;
 static uint8_t *bounce;
+static unsigned rng_lock;
+static uint8_t *rng_buffer;
 static void dma_sync(uintptr_t address, size_t n) {
     size_t line = 4ULL << ((sys_read(ctr_el0) >> 16) & 15);
     for (uintptr_t p = address & ~(line - 1); p < address + n; p += line)
@@ -134,8 +137,11 @@ void arm_virtio_init(void) {
         d->next = devices;
         devices = d;
         ++pci_count;
-        if (kind == 4)
+        if (kind == 4 && !rng) {
+            /* A late RNG DMA completion must never target the disk buffer. */
+            rng_buffer = (void *)page_alloc();
             rng = d;
+        }
         if (kind == 18) {
             uint8_t *events = (void *)page_alloc();
             for (unsigned j = 0; j < QN; ++j) {
@@ -223,22 +229,20 @@ static bool cpu_random(uint8_t *out, size_t n) {
     }
     return true;
 }
-bool arch_random(uint8_t *out, size_t n) {
-    if (!rng) {
-        if (arm_firmware_random(out, n) || cpu_random(out, n))
-            return true;
-        memset(out, 0, n);
-        return false;
-    }
+static bool virtio_entropy(uint8_t *out, size_t n) {
     if (n > PAGE)
         return false;
-    uint64_t flags = spin_lock(&transfer_lock);
+    uint64_t flags = spin_lock(&rng_lock);
+    if (!rng) {
+        spin_unlock(&rng_lock, flags);
+        return false;
+    }
     bool ok = true;
     while (n) {
-        rng->q.desc[0] = (struct descriptor){(uintptr_t)bounce, (uint32_t)n, 2, 0};
-        dma_sync((uintptr_t)bounce, PAGE);
+        rng->q.desc[0] = (struct descriptor){(uintptr_t)rng_buffer, (uint32_t)n, 2, 0};
+        dma_sync((uintptr_t)rng_buffer, PAGE);
         submit(rng, 0);
-        if (!complete(rng)) {
+        if (!complete(rng) || rng->q.used->index != rng->q.seen) {
             ok = false;
             break;
         }
@@ -247,14 +251,24 @@ bool arch_random(uint8_t *out, size_t n) {
             ok = false;
             break;
         }
-        dma_sync((uintptr_t)bounce, PAGE);
-        memcpy(out, bounce, got);
+        dma_sync((uintptr_t)rng_buffer, PAGE);
+        memcpy(out, rng_buffer, got);
         out += got;
         n -= got;
     }
-    memset(bounce, 0, PAGE);
-    spin_unlock(&transfer_lock, flags);
+    if (!ok) {
+        reg(rng, 0x70, 0);
+        barrier();
+        /* Quarantine this page and queue until reboot, even if reset stalls. */
+        rng = NULL;
+    }
+    memset(rng_buffer, 0, PAGE);
+    dma_sync((uintptr_t)rng_buffer, PAGE);
+    spin_unlock(&rng_lock, flags);
     return ok;
+}
+bool arch_random(uint8_t *out, size_t n) {
+    return entropy_read(out, n, virtio_entropy, arm_firmware_random, cpu_random);
 }
 static void key(unsigned code, unsigned value) {
     static bool shift, control;

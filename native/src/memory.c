@@ -148,6 +148,22 @@ void memory_protect_low(uint64_t address, bool executable) {
     pt[(address >> 12) & 511] = address | (executable ? 1 : (3 | NX));
     __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
 }
+/* The low identity map uses 4 KiB leaves throughout the kernel. No direct-map
+ * alias exists below 4 GiB. Called before AP startup or creation of task roots. */
+void memory_seal_stack_guard(void) {
+    uint64_t addr = stack_guard_page();
+    if (addr % PAGE || addr < (uintptr_t)rodata_end || addr >= (uintptr_t)kernel_end)
+        panic("invalid stack guard page");
+    uint64_t *pd = table(table(kernel_pdpt)[0]);
+    if ((pd[addr >> 21] & 0x81) != 1) panic("stack guard needs a 4 KiB mapping");
+    volatile uint64_t *entry = &table(pd[addr >> 21])[(addr >> 12) & 511];
+    if ((*entry & (ADDRESS | NX | 7)) != (addr | NX | 3))
+        panic("unexpected stack guard permissions");
+    *entry = addr | NX | 1;
+    __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
+    if ((*entry & (ADDRESS | NX | 7)) != (addr | NX | 1))
+        panic("stack guard page not sealed");
+}
 void memory_cpu_init(void) {
     uint64_t cr4, cr0;
     uint32_t lo, hi;
