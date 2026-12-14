@@ -20,8 +20,15 @@ struct face_request {
     char display[32];
 };
 struct face_response {uint32_t result;char recovery[8][33];};
-struct face_camera_request {uint32_t magic,enroll;float reference[128];};
-struct face_camera_response {uint32_t magic,success;float reference[128];};
+/* Private broker/worker protocol. No change to existing encrypted records.
+ * A verdict is valid only on this socket, for this operation and account. */
+struct face_camera_context {
+    uint8_t nonce[32];
+    uint32_t uid,operation,greeter;
+    char display[32];
+};
+struct face_camera_request {uint32_t magic;struct face_camera_context context;float reference[128];};
+struct face_camera_response {uint32_t magic,success;struct face_camera_context context;float reference[128];};
 int face_child(uint32_t uid,int pam,int *pid);
 int face_send(int fd,unsigned op,uint32_t uid,const char *password,const char *totp,const char *recovery,const char *display);
 #endif

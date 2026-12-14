@@ -25,6 +25,11 @@ auth include common-auth
 account include common-account
 password include common-password
 EOF
+cat > /etc/pam.d/lightdm <<'EOF'
+auth include common-auth
+account include common-account
+password include common-password
+EOF
 cc -std=c11 -O2 -g -Wall -Wextra -Werror -I. -I../../native/include ../tests/authentication.c login-protocol.c -lpam -lcrypto -o /tmp/authentication-test
 /tmp/authentication-test
 c++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I. -I../../native/include -I../../native/vendor/qrcodegen \
@@ -49,13 +54,13 @@ if [ -f /source/live/build/face-models/yunet.onnx ]; then
     c++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I. -I../../native/include \
         -I../../native/vendor/qrcodegen -I../../native/vendor/monocypher ../tests/face-storage.cpp \
         /tmp/auth-build/security/*.o $(pkg-config --cflags --libs gtk+-3.0 opencv4) -pthread -lpam -o /tmp/face-storage-test
-    /tmp/face-storage-test
+    xvfb-run -a -s '-screen 0 1024x768x24 -ac -nolisten tcp' /tmp/face-storage-test
 else
     echo 'SKIP: model loading/storage test needs verified assets; run live/fetch-face-models.sh first.'
 fi
 
-# Exercise the production privileged broker and PAM module. Only the camera
-# executable is substituted; this fixture is never shipped in a product.
+# Exercise the production privileged broker and PAM module. Within this
+# disposable image the greeter client and the camera worker are fixtures.
 install -d -m700 /run/lightdm/root
 printf 'test-only-display-cookie' > /run/lightdm/root/:99
 chmod 600 /run/lightdm/root/:99
@@ -68,7 +73,10 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I. -I../..
 Xvfb :99 -screen 0 1024x768x24 -ac >/tmp/face-xvfb.log 2>&1 &
 face_display_pid=$!
 trap 'kill "$face_display_pid" 2>/dev/null || true' EXIT
-DISPLAY=:99 /tmp/face-authentication-test
+test ! -e /usr/sbin/lightdm
+install -m755 /tmp/face-authentication-test /usr/sbin/lightdm
+DISPLAY=:99 /usr/sbin/lightdm
+rm /usr/sbin/lightdm
 kill "$face_display_pid"
 trap - EXIT
 install -m755 /tmp/face-camera-real /usr/lib/mnos/face-camera
