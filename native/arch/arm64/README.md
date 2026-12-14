@@ -112,6 +112,14 @@ firmware-supported USB keyboard during installation. Keep the modern MMIO
 keyboard in the VM for the native desktop. The installed kernel uses its own
 driver and does not call the firmware transport.
 
+The desktop requests up to 64 event buffers per VirtIO input device. It
+selects a supported power of two down to eight without enlarging the block
+or entropy queues. It copies a bounded group in order and returns the slots
+before dispatching events to the UI. A malformed completion stops that input
+device. Like any finite ring, a queue can still fill if the device produces
+events faster than the kernel can poll. The desktop VM test checks a burst
+of relative movements and a click on the applications menu.
+
 Native VirtIO drivers currently use modern **MMIO**, not PCI transports. FDT
 enumerates them. Generic PCI ECAM from FDT or ACPI MCFG also supports the new
 [native xHCI/UVC camera driver](../../USB.md), using firmware-assigned BARs.

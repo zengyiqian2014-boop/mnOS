@@ -2,25 +2,24 @@
 #include "block.h"
 #include "csprng.h"
 #include "platform.h"
-#define QN 8
+#include "auth.h"
+#include "virtio_input.h"
+
+_Static_assert(sizeof(struct arm_input_event) == 8, "VirtIO input ABI");
+_Static_assert(sizeof(struct arm_input_slot) * ARM_INPUT_MAX <= PAGE, "input buffers");
+_Static_assert(sizeof(struct arm_avail) <= PAGE && sizeof(struct arm_used) <= PAGE, "ring pages");
 struct descriptor {
     uint64_t address;
     uint32_t length;
     uint16_t flags, next;
 };
-struct available {
-    uint16_t flags, index, ring[QN], event;
-};
-struct used {
-    uint16_t flags, index;
-    struct {
-        uint32_t id, length;
-    } ring[QN];
-};
+_Static_assert(sizeof(struct descriptor) * ARM_INPUT_MAX <= PAGE, "descriptor page");
 struct queue {
     struct descriptor *desc;
-    struct available *avail;
-    volatile struct used *used;
+    struct arm_avail *avail;
+    volatile struct arm_used *used;
+    struct arm_input_slot *input;
+    unsigned size;
     uint16_t seen;
     unsigned number;
 };
@@ -72,12 +71,14 @@ static bool setup(struct device *d) {
     if (!(get(d, 0x70) & 8))
         return false;
     reg(d, 0x30, 0);
-    if (get(d, 0x34) < QN || get(d, 0x44))
+    uint32_t maximum = get(d, 0x34);
+    d->q.size = d->kind == 18 ? arm_input_capacity(maximum) : ARM_IO_SLOTS;
+    if (!d->q.size || maximum < d->q.size || get(d, 0x44))
         return false;
     d->q.desc = (void *)page_alloc();
     d->q.avail = (void *)page_alloc();
     d->q.used = (void *)page_alloc();
-    reg(d, 0x38, QN);
+    reg(d, 0x38, d->q.size);
     address(d, 0x80, (uintptr_t)d->q.desc);
     address(d, 0x90, (uintptr_t)d->q.avail);
     address(d, 0xa0, (uintptr_t)d->q.used);
@@ -90,9 +91,20 @@ static bool setup(struct device *d) {
     barrier();
     return true;
 }
+/* Input descriptors stay fixed. Make the whole set available together,
+ * including on first use. A slow UI action must not hold up the next report. */
+static void publish_input(struct device *d, unsigned count) {
+    struct queue *q = &d->q;
+    dma_sync((uintptr_t)q->avail, sizeof *q->avail);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    q->avail->index = (uint16_t)(q->avail->index + count);
+    dma_sync((uintptr_t)q->avail, sizeof q->avail->index + sizeof q->avail->flags);
+    reg(d, 0x50, q->number);
+    barrier();
+}
 static void submit(struct device *d, unsigned head) {
     struct queue *q = &d->q;
-    q->avail->ring[q->avail->index % QN] = head;
+    q->avail->ring[q->avail->index % ARM_IO_SLOTS] = head;
     dma_sync((uintptr_t)q->desc, PAGE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     ++q->avail->index;
@@ -106,7 +118,7 @@ static bool complete(struct device *d) {
     do {
         dma_sync((uintptr_t)q->used, PAGE);
         if (q->used->index != q->seen) {
-            unsigned i = q->seen % QN;
+            unsigned i = q->seen % ARM_IO_SLOTS;
             if (q->used->ring[i].id != 0)
                 return false;
             ++q->seen;
@@ -143,11 +155,16 @@ void arm_virtio_init(void) {
             rng = d;
         }
         if (kind == 18) {
-            uint8_t *events = (void *)page_alloc();
-            for (unsigned j = 0; j < QN; ++j) {
-                d->q.desc[j] = (struct descriptor){(uintptr_t)events + j * 64, 8, 2, 0};
-                submit(d, j);
+            struct queue *q = &d->q;
+            q->input = (void *)page_alloc();
+            for (unsigned j = 0; j < q->size; ++j) {
+                q->desc[j] = (struct descriptor){(uintptr_t)&q->input[j].event,
+                                                 sizeof(struct arm_input_event), 2, 0};
+                q->avail->ring[j] = j;
             }
+            dma_sync((uintptr_t)q->input, PAGE);
+            dma_sync((uintptr_t)q->desc, PAGE);
+            publish_input(d, q->size);
         }
         log_write("ARM VirtIO-MMIO driver ready, device ");
         log_dec(kind);
@@ -246,7 +263,7 @@ static bool virtio_entropy(uint8_t *out, size_t n) {
             ok = false;
             break;
         }
-        unsigned got = rng->q.used->ring[(rng->q.seen - 1) % QN].length;
+        unsigned got = rng->q.used->ring[(rng->q.seen - 1) % ARM_IO_SLOTS].length;
         if (!got || got > n) {
             ok = false;
             break;
@@ -295,33 +312,44 @@ static void key(unsigned code, unsigned value) {
         ui_key(control && keys[code]>='a' && keys[code]<='z' ? keys[code]-'a'+1 : shift ? upper[code] : keys[code]);
 }
 void arm_virtio_input(void) {
-    static int mouse_x=640,mouse_y=360;static bool left;
-    for (struct device *d = devices; d; d = d->next)
-        if (d->kind == 18) {
-            struct queue *q = &d->q;
-            dma_sync((uintptr_t)q->used, PAGE);
-            unsigned budget = QN;
-            while (q->seen != q->used->index && budget--) {
-                unsigned at = q->seen++ % QN, id = q->used->ring[at].id;
-                if (id >= QN)
-                    panic("invalid VirtIO input completion");
-                uint8_t *event = (void *)(uintptr_t)q->desc[id].address;
-                dma_sync((uintptr_t)event, 8);
-                uint16_t type = *(uint16_t *)event, code = *(uint16_t *)(event + 2);
-                uint32_t value = *(uint32_t *)(event + 4);
-                if (type == 1 && code == 272) {left=value!=0;ui_pointer(mouse_x,mouse_y,left);}
-                else if (type == 1) key(code,value);
-                else if (type == 2 || type == 3) {
-                    if (code==0) mouse_x=type==3?(int)((uint64_t)value*(boot.fb.width-1)/32767):mouse_x+(int32_t)value;
-                    if (code==1) mouse_y=type==3?(int)((uint64_t)value*(boot.fb.height-1)/32767):mouse_y+(int32_t)value;
-                    if(mouse_x<0)mouse_x=0;if(mouse_y<0)mouse_y=0;
-                    if(mouse_x>=(int)boot.fb.width)mouse_x=(int)boot.fb.width-1;
-                    if(mouse_y>=(int)boot.fb.height)mouse_y=(int)boot.fb.height-1;
-                    ui_pointer(mouse_x,mouse_y,left);
-                }
-                submit(d, id);
-                dma_sync((uintptr_t)q->used, PAGE);
-            }
-            reg(d, 0x64, get(d, 0x60));
+    static int mouse_x = 640, mouse_y = 360;
+    static bool left;
+    for (struct device *d = devices; d; d = d->next) {
+        struct queue *q = &d->q;
+        if (!q->input)
+            continue;
+        struct arm_input_event events[ARM_INPUT_MAX];
+        dma_sync((uintptr_t)q->used, sizeof *q->used);
+        int count = arm_input_read(q->used, q->avail, q->size, q->seen,
+                                   q->input, events, dma_sync);
+        if (count < 0) {
+            /* Keep DMA memory reserved and leave the other devices usable. */
+            reg(d, 0x70, 128);
+            barrier();
+            q->input = NULL;
+            log_write("ARM VirtIO input stopped: invalid completion\n");
+            continue;
         }
+        if (!count)
+            continue;
+        q->seen = (uint16_t)(q->seen + count);
+        publish_input(d, (unsigned)count);
+        reg(d, 0x64, get(d, 0x60));
+        for (int i = 0; i < count; ++i) {
+            struct arm_input_event e = events[i];
+            if (e.type == 1 && e.code == 272) {
+                left = e.value != 0;
+                ui_pointer(mouse_x, mouse_y, left);
+            } else if (e.type == 1) {
+                key(e.code, e.value);
+            } else if ((e.type == 2 || e.type == 3) && e.code <= 1) {
+                if (e.code == 0)
+                    mouse_x = arm_pointer_axis(mouse_x, e.value, e.type == 3, boot.fb.width);
+                else
+                    mouse_y = arm_pointer_axis(mouse_y, e.value, e.type == 3, boot.fb.height);
+                ui_pointer(mouse_x, mouse_y, left);
+            }
+        }
+        auth_wipe(events, (size_t)count * sizeof *events);
+    }
 }

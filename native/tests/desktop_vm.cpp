@@ -387,13 +387,26 @@ struct VM {
     void page_key(const std::string &name,unsigned page) {
         auto mark=output.size();key(name);wait("UI: page "+std::to_string(page),mark);
     }
-    void mouse_move(int dx, int dy) {
+    void mouse_move(int dx, int dy, bool pace=true) {
         qmp_command("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":"
                     "\"rel\",\"data\":{\"axis\":\"x\",\"value\":" +
                     std::to_string(dx) +
                     "}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":" +
                     std::to_string(dy) + "}}]}}");
-        std::this_thread::sleep_for(150ms);
+        if(pace)std::this_thread::sleep_for(150ms);
+    }
+    // QEMU's VirtIO mouse can report a group of movements between two
+    // timer polls. Missing even one 32-40 px step lands below the menu bar.
+    void arm_pointer_burst(int height) {
+        mouse_move(-32767, -32767);
+        const int step = height >= 659 ? 40 : 32;
+        mouse_move(60, 18 + 16 * step);
+        auto mark=output.size();
+        for(unsigned i=0;i<16;i++)
+            mouse_move(0, -step, false);
+        mouse_click();
+        wait("DESKTOP: launcher opened by pointer",mark,20);
+        key("esc");
     }
     void mouse_click() {
         for (bool down : {true, false}) {
@@ -573,6 +586,10 @@ int main(int argc, char **argv) {
             int screen_width = 0, screen_height = 0;
             screen >> magic >> screen_width >> screen_height;
             require(magic == "P6" && screen_width >= 800 && screen_height >= 600, "screen size");
+            if (arch == "arm64") {
+                vm.arm_pointer_burst(screen_height);
+                std::cout << "ARM POINTER PASS arm64: burst movement and launcher click" << std::endl;
+            }
             int text_left = (screen_width > 1100 ? (screen_width - 900) / 2 : 144) + 24 + 32;
             for (unsigned i = 0; i < 20; i++) vm.mouse_move(-100, -100);
             vm.mouse_move(text_left + 1, 225);

@@ -111,7 +111,13 @@ display-test:
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude tests/display.c -o build/display-test
 	./build/display-test
 
-host-tests: uvc-tests memory-tests installer-storage-test display-test build/host/monocypher.o
+.PHONY: arm-input-test
+arm-input-test:
+	mkdir -p build
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/arm_input.c -o build/arm-input-test
+	./build/arm-input-test
+
+host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input-test build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o
