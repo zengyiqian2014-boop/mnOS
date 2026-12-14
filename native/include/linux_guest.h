@@ -6,6 +6,9 @@
 struct mnfs;
 bool linux_guest_command(const char *, void (*)(const char *));
 bool linux_guest_open(const char *app, void (*)(const char *));
+/* Presence of the linked kernel, device tree and filesystem only. The
+ * guest stays off until a signed-in user explicitly consents. */
+bool linux_guest_available(void);
 bool linux_guest_enabled(void);
 bool linux_guest_prompting(void);
 bool linux_guest_shutdown_pending(void);

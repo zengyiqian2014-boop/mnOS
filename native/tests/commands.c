@@ -33,9 +33,11 @@ int main(void) {
     out[0]=0;command_help("-cn cp",emit);assert(strstr(out,"稀疏空洞")&&strstr(out,"不覆盖"));
     strcpy(line,"kernel linux memory a");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"kernel linux memory auto "));
     out[0]=0;command_help("linux",emit);assert(strstr(out,"Off by default")&&strstr(out,"Esc cancels"));
+    assert(strstr(out,"native image with Linux apps")&&strstr(out,"linux status"));
     assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"linux convert PACKAGE")&&strstr(out,"not host MNFS"));
     assert(strstr(out,"stop --force")&&strstr(out,"no")&&strstr(out,"automatic force timeout"));
     out[0]=0;command_help("-cn linux",emit);assert(strstr(out,"默认关闭")&&strstr(out,"Esc 取消"));
+    assert(strstr(out,"含 Linux 应用的自研版")&&strstr(out,"linux status"));
     assert(strstr(out,"linux open DESKTOP_ID.desktop")&&strstr(out,"linux convert 包名")&&strstr(out,"不是宿主 MNFS"));
     strcpy(line,"help -cn kernel mem");assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"help -cn kernel mem"));
     out[0]=0;strcpy(line,"kernel dis");assert(command_complete(line,sizeof line,emit));assert(strstr(out,"display") && strstr(out,"disk"));

@@ -5,6 +5,10 @@
 .endm
 .global linux_image_start, linux_image_end, linux_dtb_start, linux_dtb_end, linux_root_start, linux_root_end
 linux_root_start:
+/* One sector represents the disk in consent and synthetic timer tests. */
+#ifndef MNOS_TEST_MISSING_ROOT
+.zero 512
+#endif
 linux_root_end:
 linux_image_start:
 .byte 1,2,3,4,5,6,7,8

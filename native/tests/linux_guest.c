@@ -158,8 +158,45 @@ static void terminal_rows(void){
     emit("private\xe4"); /* pending incomplete UTF-8 at the session boundary */
     puts("GUEST CONSOLE PASS ordered ring, UTF-8 editing, tab, CRLF and wrapping");
 }
-int main(void){
+static unsigned missing_messages;
+static void missing(const char *s) {
+    assert(s && !strstr(s, "Enable Linux") && !strstr(s, "APT / X11"));
+    if (!strcmp(s, "Linux apps are not included in this image."))
+        ++missing_messages;
+}
+static void unavailable(void) {
+    assert(!linux_guest_available());
+    assert(!strcmp(linux_guest_status(), "Linux apps are not included in this image."));
+    assert(!linux_guest_command("info", missing));
+    signed_in = false;
+    assert(linux_guest_command("linux status", missing));
+    assert(!linux_guest_open("terminal", missing) && !missing_messages);
+    signed_in = true;
+    const char *commands[] = {
+        "linux", "linux status", "linux apps", "linux memory 1024", "linux start",
+        "linux enable", "linux restart", "linux resume", "linux open applications",
+        "linux open org.xfce.mousepad.desktop", "linux convert ./local.deb",
+        "linux inspect ./local.deb", "linux send help"
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(commands); ++i) {
+        assert(linux_guest_command(commands[i], missing));
+        assert(missing_messages == i + 1);
+        off();
+        assert(!linux_guest_confirm(true, missing));
+    }
+    assert(!linux_guest_open("applications", missing));
+    assert(missing_messages == ARRAY_SIZE(commands) + 1);
+    off();
+    assert(!allocations && !boots && !received_len && !runs);
+    puts("GUEST ABSENT PASS: no app list, consent, guest memory or execution");
+}
+int main(int argc, char **argv){
     off();assert(!allocations&&!boots);
+    if (argc == 2 && !strcmp(argv[1], "--absent")) {
+        unavailable();
+        return 0;
+    }
+    assert(argc == 1 && linux_guest_available());
     assert(!linux_guest_open("unknown",out));off();
     const char *bad_desktops[]={".desktop","-option.desktop","/tmp/app.desktop","../app.desktop",
         "app desktop.desktop","app.desktop;id.desktop","app'quote.desktop","$(id).desktop",

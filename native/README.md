@@ -254,6 +254,12 @@ The reference text is generated from the same registry:
 `kernel disk status` is read-only for ordinary users; lock/unlock require root.
 Malformed volume arguments are rejected before any operation. Power commands
 open a confirmation dialog. `tools` reports the actual executable environment.
+Run `linux status` to check the installed kernel. Full and Lite describe the
+native feature set. The Linux guest is a separate build option (`GUEST=1`).
+An image without the guest shows a notice in Settings, omits the launcher
+entry and declines guest requests without asking for consent or allocating a
+data disk. The kernel checks for all three embedded segments (Linux, device
+tree and root filesystem). This presence check does not authenticate the ISO.
 With the bundled guest image, `linux start` executes Linux shell programs in the
 original software interpreter. `linux open applications` opens its graphical
 application center; APT and the bundled Debian riscv64 Firefox run in that guest.

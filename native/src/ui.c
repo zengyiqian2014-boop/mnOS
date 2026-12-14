@@ -306,12 +306,19 @@ static void tools_help(const char *cmd) {
         add_line("exec /ram/bin/hello  /  ps  /  kill PID");
         add_line("Build-host SDK: native/user/api.h; make -C native user-programs");
         add_line("No native network stack, APT, dynamic linker or Linux ABI yet.");
-        add_line("linux start: boot the bundled software Linux guest in this desktop.");
-        add_line("Linux GUI apps: linux open applications. See tools linux for architecture limits.");
+        if (linux_guest_available()) {
+            add_line("linux start: boot the bundled software Linux guest in this desktop.");
+            add_line("Linux GUI apps: linux open applications. See tools linux for architecture limits.");
+        } else add_line(linux_guest_status());
     } else if (streq(cmd,"tools linux")) {
-        add_line("Native guest: linux open applications; then use its Install button or APT.");
-        add_line("mnos-gui list / open DESKTOP_ID / run PROGRAM: actual Linux application windows.");
-        add_line("Debian riscv64, X11, private persistent disk and VirtIO Ethernet.");
+        if (linux_guest_available()) {
+            add_line("Open the app center with linux open applications. Use Install or APT.");
+            add_line("mnos-gui list / open DESKTOP_ID / run PROGRAM: actual Linux application windows.");
+            add_line("Debian riscv64, X11, private persistent disk and VirtIO Ethernet.");
+        } else {
+            add_line(linux_guest_status());
+            add_line("For Debian and APT, use the native ISO with Linux apps.");
+        }
         add_line("The separate Linux Edition includes Firefox ESR and official VS Code.");
         add_line("In Linux Edition, as an ordinary user:");
         add_line("  firefox-esr     code .     nano file.txt");
@@ -333,9 +340,10 @@ static void kernel_command(const char *cmd) {
     else if(streq(cmd,"camera stop")){camera_stop();add_line(camera_status());}
     else if (auth_command(cmd, add_line)) {}
     else if (linux_guest_command(cmd,add_line)) {
-        if(streq(cmd,"linux start") || streq(cmd,"linux enable") || streq(cmd,"linux resume") ||
-           streq(cmd,"linux restart") || !strncmp(cmd,"linux open ",11) ||
-           !strncmp(cmd,"linux convert ",14) || !strncmp(cmd,"linux inspect ",14))focus_app(7);
+        if (linux_guest_available() &&
+            (streq(cmd,"linux start") || streq(cmd,"linux enable") || streq(cmd,"linux resume") ||
+             streq(cmd,"linux restart") || !strncmp(cmd,"linux open ",11) ||
+             !strncmp(cmd,"linux convert ",14) || !strncmp(cmd,"linux inspect ",14)))focus_app(7);
     }
     else if(streq(cmd,"system")||!strncmp(cmd,"system ",7)) {
         const char *p=cmd[6]?cmd+7:"status";
@@ -469,13 +477,13 @@ static unsigned order[APP_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
 static bool layout_ready, menu_open, dragging;
 static int drag_dx, drag_dy;
 static const char *app_names[] = {"Welcome",  "Files",   "Text editor", "System monitor",
-                                  "Terminal", "Devices", "Settings", "Linux 模拟"};
+                                  "Terminal", "Devices", "Settings", "Linux apps"};
 static const char *linux_actions[]={"applications","desktop","terminal","browser","file-manager","commands"};
 static const char *linux_labels[]={"应用中心","图形终端","终端","Firefox","文件管理","帮助"};
 static const char *app_desc[] = {"Your native desktop",           "Browse your home folder",
                                  "Create and edit text files",    "Memory and kernel status",
                                  "Commands and native programs",  "USB camera and devices",
-                                 "Display, wallpaper and Linux", "默认关闭，打开 Linux 程序时询问"};
+                                 "Display, account and security", "Ask before starting Linux"};
 static char search[40], notice[120];
 static uint64_t notice_until;
 static unsigned search_len;
@@ -547,7 +555,7 @@ static void button(int x, int y, int w, const char *label, bool on) {
     text(x + 10, y + 1, label, 18, on ? ACCENT : FG);
 }
 static void focus_app(int app) {
-    if (!ready) return;
+    if (!ready || (app == 7 && !linux_guest_available())) return;
     page = app;
     windows[app].open = true;
     windows[app].minimized = false;
@@ -568,6 +576,7 @@ static void launch_app(int app) {
     if(app==7)linux_guest_open("applications",add_line);
 }
 static void toggle_linux(void) {
+    if (!linux_guest_available()) return;
     if(linux_guest_enabled()||linux_guest_prompting()) {
         linux_guest_command("linux disable",add_line);
         if(linux_guest_shutdown_pending()) {
@@ -985,6 +994,10 @@ static bool search_match(const char *s) {
     }
     return false;
 }
+/* Rendering, keyboard selection and pointer hit testing must agree. */
+static bool menu_match(unsigned app) {
+    return (app != 7 || linux_guest_available()) && search_match(app_names[app]);
+}
 static void fill_wallpaper(void) {
     /* Redraw the entire canvas. A login form has no panel of its own to
      * overwrite a previous user's task names, clock or account name. */
@@ -1251,11 +1264,16 @@ static void window_content(unsigned app) {
         button(x + 160, y + 291, 145, "Power", false);
         button(x + 320,y + 291,235,!auth_factors_available()?"2FA: Full edition":auth_factor_enabled()?"Disable 2FA / A":"Enable 2FA / A",auth_factor_enabled());
         text_fit(x, y + 258, setting_guest_status ? linux_guest_status() : setting_status, 16, MUTED,w);
-        button(x,y+342,235,"Linux 模拟 / L",linux_guest_enabled());
-        text(x+264,y+342,linux_guest_shutdown_pending()?"正在关闭 / 等待退出":
-             linux_guest_enabled()?"已开启 / 本次登录":"已关闭 / 默认状态",18,ACCENT);
-        text_fit(x,y+381,"先保存文档；关闭会请求客体退出，忙碌时保留运行。",18,MUTED,w);
-        text_fit(x,y+419,"登录或重启后默认关闭。打开 Linux 程序时会再次询问。",16,MUTED,w);
+        if (linux_guest_available()) {
+            button(x,y+342,235,"Linux apps / L",linux_guest_enabled());
+            text(x+264,y+342,linux_guest_shutdown_pending()?"Shutting down":
+                 linux_guest_enabled()?"On for this login":"Off",18,ACCENT);
+            text_fit(x,y+381,"Save your files before requesting a Linux shutdown.",18,MUTED,w);
+            text_fit(x,y+419,"Opening a Linux app asks for permission after each login.",16,MUTED,w);
+        } else {
+            text_fit(x,y+342,linux_guest_status(),18,FG,w);
+            text_fit(x,y+381,"For Debian and APT, choose the native installer with Linux apps.",16,MUTED,w);
+        }
     }
 }
 static int task_width(void) {
@@ -1335,13 +1353,17 @@ static void draw(void) {
         text(33, 110, search_len ? search : "Type to search...", 18, search_len ? FG : MUTED);
         unsigned row = 0;
         for (unsigned i = 0; i < APP_COUNT; i++)
-            if (search_match(app_names[i])) {
+            if (menu_match(i)) {
                 int y = 160 + (int)row++ * 48;
                 app_icon(27, y + 3, i, 40);
                 text(80, y, app_names[i], 18, FG);
                 text_fit(80, y + 24, app_desc[i], 16, MUTED, 280);
             }
-        text(25, 554, "Esc close / Enter open first result", 16, MUTED);
+        if (!row)
+            text(26, 166, "No matching applications", 18, MUTED);
+        if (!linux_guest_available())
+            text_fit(26, 509, "Native only / Linux apps not included", 16, MUTED, 334);
+        text(25, 554, row ? "Esc close / Enter open first result" : "Esc close", 16, MUTED);
     }
     if (*notice) {
         int w = text_width(notice, 16) + 32;
@@ -1598,7 +1620,7 @@ static void dispatch_key(char key, bool serial) {
             menu_open = false;
         else if (key == '\n' || key == '\r') {
             for (unsigned i = 0; i < APP_COUNT; i++)
-                if (search_match(app_names[i])) {
+                if (menu_match(i)) {
                     launch_app(i);
                     if (page == 1)
                         refresh_files();
@@ -1867,7 +1889,7 @@ void ui_pointer(int x, int y, bool pressed) {
             unsigned row = 0;
             bool found = false;
             for (unsigned i = 0; i < APP_COUNT; i++)
-                if (search_match(app_names[i])) {
+                if (menu_match(i)) {
                     if (inside(x, y, 20, 160 + (int)row * 48, 340, 48)) {
                         launch_app(i);
                         if (page == 1)
@@ -1986,7 +2008,7 @@ void ui_pointer(int x, int y, bool pressed) {
                         else if (xx < 305)
                             power_dialog = true;
                         else if(xx>=320&&xx<555)auth_command(auth_factor_enabled()?"2fa disable":"2fa enable",add_line);
-                    } else if(yy>=342&&yy<374&&xx>=0&&xx<235)toggle_linux();
+                    } else if(yy>=342&&yy<374&&xx>=0&&xx<235&&linux_guest_available())toggle_linux();
                 }
                 dirty = true;
             }

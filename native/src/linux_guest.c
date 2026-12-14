@@ -268,6 +268,26 @@ static bool session(void) {
     if(owner!=UINT32_MAX && (!auth_logged_in()||owner!=auth_uid()))linux_guest_clear();
     return auth_logged_in();
 }
+/* Guest-free and guest-enabled images use the same host code. Their linker
+ * symbols, including the zero-length ranges in guest-image.S, describe what
+ * is actually present. Query them without touching user session state. */
+bool linux_guest_available(void) {
+    return (uintptr_t)linux_image_end > (uintptr_t)linux_image_start &&
+           (uintptr_t)linux_dtb_end > (uintptr_t)linux_dtb_start &&
+           (uintptr_t)linux_root_end > (uintptr_t)linux_root_start;
+}
+static bool guest_access(void (*out)(const char *)) {
+    if (!session()) {
+        out("Sign in to manage your Linux guest.");
+        return false;
+    }
+    if (!linux_guest_available()) {
+        out(linux_guest_status());
+        out("For Debian and APT, use the native ISO with Linux apps.");
+        return false;
+    }
+    return true;
+}
 bool linux_guest_enabled(void){session();return running;}
 bool linux_guest_prompting(void){session();return confirming;}
 bool linux_guest_shutdown_pending(void){session();return shutting_down;}
@@ -284,7 +304,7 @@ const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps
 static bool start(void (*out)(const char *)) {
     size_t image_size=(size_t)(linux_image_end-linux_image_start);
     size_t dtb_size=(size_t)(linux_dtb_end-linux_dtb_start);
-    if(!image_size){out("Linux guest payload is not included in this build.");return false;}
+    if(!linux_guest_available()){out(linux_guest_status());return false;}
     if(image_size>GUEST_DTB-GUEST_LOAD||dtb_size>sizeof dtb){out("Invalid bundled Linux image extent.");return false;}
     linux_guest_clear();
     uint64_t free=pages_free(), reserve=(32u*1024u*1024u)/PAGE;
@@ -323,7 +343,7 @@ static void queue_app(unsigned app,void (*out)(const char *)) {
     if(queued_command)out("Linux app queued; waiting for the guest shell.");
 }
 static bool package_request(const char *target,bool inspect,void (*out)(const char *)) {
-    if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(!guest_access(out))return false;
     if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     size_t n=strlen(target);
     bool archive=n>4&&!strcmp(target+n-4,".deb");
@@ -362,7 +382,7 @@ static bool package_request(const char *target,bool inspect,void (*out)(const ch
     log_write("LINUX SIMULATION: confirmation requested\n");return true;
 }
 bool linux_guest_open(const char *app,void (*out)(const char *)) {
-    if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(!guest_access(out))return false;
     if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     unsigned i=0;while(i<ARRAY_SIZE(apps)&&strcmp(app,apps[i].id))i++;
     if(i==ARRAY_SIZE(apps)&&!installed_desktop_id(app)) {
@@ -436,7 +456,7 @@ static void shutdown_request(bool restart,bool force,void (*out)(const char *)) 
 }
 bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     if(strcmp(cmd,"linux")&&strncmp(cmd,"linux ",6))return false;
-    if(!session()){out("Sign in to manage your Linux guest.");return true;}
+    if(!guest_access(out))return true;
     const char *p=cmd[5]?cmd+6:"status";
     if(!strcmp(p,"status")){out(state);out("RV64GC / Sv39 / Debian riscv64 / APT / X11 framebuffer");
         char size[32];number(size,active_mib?active_mib:requested_mib);out("RAM limit in MiB (0 = automatic when stopped):");out(size);
@@ -528,7 +548,9 @@ void linux_guest_tick(void) {
         log_write("LINUX SIMULATION: app sent to guest shell\n");
     }
 }
-const char *linux_guest_status(void){return state;}
+const char *linux_guest_status(void) {
+    return linux_guest_available() ? state : "Linux apps are not included in this image.";
+}
 unsigned linux_guest_lines(void){return running&&auth_logged_in()&&owner==auth_uid()?line_count:0;}
 const char *linux_guest_line(unsigned n){return n<linux_guest_lines()?row_at(n):"";}
 uint64_t linux_guest_instructions(void){return vm.retired;}

@@ -666,7 +666,29 @@ int main(int argc, char **argv) {
                 vm.command("cat /disk/home/demo/ata-latency.txt", "OUT: delayed-completion");
                 std::cout<<"ATA DELAYED COMPLETION PASS "<<arch<<std::endl;
             }
-            if(std::getenv("MNOS_TEST_LINUX_GUEST")) {
+            if (!std::getenv("MNOS_TEST_LINUX_GUEST")) {
+                const auto start = vm.output.size();
+                const std::string missing = "Linux apps are not included in this image.";
+                vm.command("system guest", missing);
+                vm.command("tools linux", missing);
+                vm.command("linux open applications", missing);
+                vm.command("linux convert ./example.deb", missing);
+                vm.click_at(60,18);
+                vm.wait("DESKTOP: launcher opened by pointer", start);
+                vm.send("linux\n");
+                vm.screenshot(build / (arch + "-native-only-search.ppm"));
+                vm.send("\033");
+                vm.page_key("f7",6);
+                vm.key("l");
+                vm.screenshot(build / (arch + "-native-only-settings.ppm"));
+                vm.page_key("f5",4);
+                vm.command("linux status", missing);
+                require(vm.output.find("LINUX SIMULATION: confirmation requested", start) == std::string::npos &&
+                        vm.output.find("LINUX GUEST: start", start) == std::string::npos &&
+                        vm.output.find("UI: page 7", start) == std::string::npos,
+                        "guest-free ISO offered an unavailable action");
+                std::cout << "NATIVE ONLY PASS " << arch << ": status, app search, settings and DEB request" << std::endl;
+            } else {
                 vm.command("linux status","Stopped / guest RAM cleared");
                 require(vm.output.find("LINUX GUEST: start")==std::string::npos,"guest started without consent");
                 vm.click_at(60,18);

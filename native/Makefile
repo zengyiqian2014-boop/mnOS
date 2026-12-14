@@ -117,7 +117,24 @@ arm-input-test:
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/arm_input.c -o build/arm-input-test
 	./build/arm-input-test
 
-host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input-test build/host/monocypher.o
+GUEST_TEST_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -DMNOS_HOST_PROCESS_TEST -Iinclude
+GUEST_TEST_FILES := tests/linux_guest.c src/linux_guest.c src/guest_memory.c src/guest_dtb.c src/guest_devices.c
+GUEST_TEST_OBJECTS := $(patsubst %.c,build/host/session/%.o,$(GUEST_TEST_FILES))
+
+$(GUEST_TEST_OBJECTS): build/host/session/%.o: %.c $(wildcard include/*.h) Makefile
+	mkdir -p $(@D)
+	$(CC) $(GUEST_TEST_FLAGS) -c $< -o $@
+
+.PHONY: guest-session-test
+guest-session-test: $(GUEST_TEST_OBJECTS)
+	$(CC) $(GUEST_TEST_FLAGS) $^ tests/linux_guest_image.S -o build/linux-guest-test
+	./build/linux-guest-test
+	$(CC) $(GUEST_TEST_FLAGS) $^ -DMNOS_LINUX_GUEST=0 src/guest-image.S -o build/linux-guest-absent
+	./build/linux-guest-absent --absent
+	$(CC) $(GUEST_TEST_FLAGS) $^ -DMNOS_TEST_MISSING_ROOT tests/linux_guest_image.S -o build/linux-guest-incomplete
+	./build/linux-guest-incomplete --absent
+
+host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input-test guest-session-test build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o
@@ -143,8 +160,6 @@ host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input
 	./build/guest-devices-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -Iinclude tests/guest_memory.c tests/linux_guest_image.S src/guest_memory.c src/guest_dtb.c src/guest.c src/guest_float.c -o build/guest-memory-test
 	./build/guest-memory-test
-	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-misleading-indentation -fsanitize=address,undefined -DMNOS_HOST_PROCESS_TEST -Iinclude tests/linux_guest.c tests/linux_guest_image.S src/linux_guest.c src/guest_memory.c src/guest_dtb.c src/guest_devices.c -o build/linux-guest-test
-	./build/linux-guest-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/commands.c src/commands.c -o build/commands-test
 	./build/commands-test
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/text.c src/text.c assets/font.c -o build/text-test
