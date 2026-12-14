@@ -1,36 +1,120 @@
 name: Refresh the unified resource catalog
 on:
-  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/catalog-release-request.json']
   workflow_run:
-    workflows: [Publish tested native GUI and Linux guest, Publish tested Full or Lite installation media]
+    workflows: [Publish tested update resources, Publish tested native GUI and Linux guest, Publish tested Full or Lite installation media]
+    branches: [main]
     types: [completed]
 permissions:
-  contents: write
+  contents: read
+  actions: read
+  attestations: read
 concurrency:
   group: mnos-update-resources
   cancel-in-progress: false
 jobs:
-  catalog:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+  trigger:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_sha == github.sha &&
+       (github.event.workflow_run.path != '.github/workflows/resources.yml' || github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+    timeout-minutes: 3
+    outputs:
+      selected: ${{ steps.trigger.outputs.selected }}
     steps:
-      # Always use the trusted default branch, not code from an artifact/ref.
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - name: Sign and publish the categorized catalog
+      - id: trigger
+        name: Ignore successful validation runs that skipped publication
         env:
-          MNOS_APT_SIGNING_KEY: ${{ secrets.MNOS_APT_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_PATH: ${{ github.event.workflow_run.path }}
         run: |
           set -euo pipefail
-          export GNUPGHOME="$RUNNER_TEMP/catalog-signing"
-          install -d -m700 "$GNUPGHOME"
-          printf '%s' "$MNOS_APT_SIGNING_KEY" | gpg --batch --import
-          unset MNOS_APT_SIGNING_KEY
-          key=$(gpg --show-keys --with-colons live/keys/mnos-archive.gpg | awk -F: '$1=="fpr" {print $10;exit}')
+          if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+            [[ $SOURCE_ID =~ ^[1-9][0-9]*$ ]]
+            case "$SOURCE_PATH" in
+              .github/workflows/resources.yml) step='Publish packages before signed repository metadata' ;;
+              .github/workflows/publish-native-guest.yml) step='Publish the verified native preview' ;;
+              .github/workflows/publish-flavor.yml) step='Publish the attested release' ;;
+              *) exit 1 ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_ID/jobs?per_page=100" > "$RUNNER_TEMP/upstream.json"
+            jq -e --arg s "$step" 'any(.jobs[];
+              .conclusion == "success" and any(.steps[]?; .name == $s and .conclusion == "success"))' \
+                "$RUNNER_TEMP/upstream.json" >/dev/null || exit 0
+          fi
+          echo selected=true >> "$GITHUB_OUTPUT"
+  policy:
+    needs: trigger
+    if: needs.trigger.outputs.selected == 'true'
+    uses: ./.github/workflows/release-policy.yml
+    with:
+      signing: true
+  prepare:
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Collect only authenticated release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
           bash live/tests/catalog_version.sh
-          bash live/update/catalog.sh "$key" auto
+          bash live/update/catalog.sh prepare prepared
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: prepared/catalog.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: request-catalog
+          path: prepared/catalog.json
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    needs: [policy, prepare]
+    uses: ./.github/workflows/sign-metadata.yml
+    with:
+      kind: catalog
+  catalog:
+    needs: [policy, sign]
+    environment: mnos-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: request-catalog
+          path: prepared
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures-catalog
+          path: prepared
+          digest-mismatch: error
+      - name: Verify the client signature and publish the catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          bash live/update/catalog.sh publish prepared

@@ -1,0 +1,29 @@
+name: Check protected release policy
+on:
+  workflow_call:
+    inputs:
+      signing:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require owner and protected main before checkout
+        run: |
+          test "$GITHUB_REPOSITORY" = zengyiqian2014-boop/mnOS
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check approvals, branch restrictions and selected build runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING: ${{ inputs.signing }}
+        run: bash .github/scripts/release-policy.sh

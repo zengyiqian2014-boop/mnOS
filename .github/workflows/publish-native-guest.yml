@@ -26,13 +26,44 @@ on:
         description: Successful dual-architecture native ELF and process regression at the same source commit
         required: true
 permissions:
-  contents: write
+  contents: read
   actions: read
 concurrency:
   group: publish-native-preview
   cancel-in-progress: false
 jobs:
+  request:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.request.outputs.selected }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: request
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+            jq -e --arg id "$RUN_ID" '[.build_run, .authentication_run, .session_run, .process_run] | index($id) != null' .github/native-release-request.json >/dev/null || exit 0
+          fi
+          echo selected=true >> "$GITHUB_OUTPUT"
+  policy:
+    needs: request
+    if: needs.request.outputs.selected == 'true'
+    uses: ./.github/workflows/release-policy.yml
   publish:
+    needs: policy
+    environment: mnos-release
+    permissions:
+      actions: read
+      contents: write
+      attestations: write
+      id-token: write
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -46,7 +77,10 @@ jobs:
       PROCESS_RUN: ${{ inputs.process_run }}
       EXPECTED_SHA: ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Read the exact tested release request
         id: request
         if: github.event_name != 'workflow_dispatch'
@@ -142,21 +176,21 @@ jobs:
           printf 'run=%s\n' "$SOURCE_RUN" >> "$GITHUB_OUTPUT"
           printf 'session=%s\n' "$SESSION_RUN" >> "$GITHUB_OUTPUT"
           printf 'process=%s\n' "$PROCESS_RUN" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         with:
           name: native-linux-guest-release
           run-id: ${{ steps.source.outputs.run }}
           github-token: ${{ github.token }}
           path: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         with:
           name: native-timer-session-evidence
           run-id: ${{ steps.source.outputs.session }}
           github-token: ${{ github.token }}
           path: session-evidence
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         with:
           name: native-process-validation
@@ -261,6 +295,15 @@ jobs:
           EOF
           printf '\n' >> /tmp/native-notes.md
           cat release/PERFORMANCE.md >> /tmp/native-notes.md
+      - name: Record the tested ISO digests
+        if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
+        run: |
+          bash live/update/record-media.sh "$TAG" release
+          (cd release && sha256sum mnos-media.json >> SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
+        with:
+          subject-path: release/mnos-media.json
       - name: Publish the verified native preview
         if: github.event_name == 'workflow_dispatch' || steps.request.outputs.publish == 'true'
         env:

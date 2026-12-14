@@ -11,6 +11,9 @@ apt-ftparchive -o APT::FTPArchive::Release::Origin=mnOS \
   -o APT::FTPArchive::Release::Label=mnOS \
   -o APT::FTPArchive::Release::Suite=stable \
   -o APT::FTPArchive::Release::Architectures='amd64 arm64' release . > Release
-gpg --batch --yes --local-user "$key" --clearsign --digest-algo SHA256 -o InRelease Release
-gpg --batch --yes --local-user "$key" --detach-sign --digest-algo SHA256 -o Release.gpg Release
+if [[ $key != --prepare ]]; then
+    # Local repository tests use disposable keys. The release builder has none.
+    gpg --batch --yes --local-user "$key" --clearsign --digest-algo SHA256 -o InRelease Release
+    gpg --batch --yes --local-user "$key" --detach-sign --digest-algo SHA256 -o Release.gpg Release
+fi
 sha256sum ./*.deb > SHA256SUMS

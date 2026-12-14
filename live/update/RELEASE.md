@@ -47,5 +47,6 @@ help -cn updates
 的确认；查询、模拟和排除的目标不提示。该提示不覆盖直接调用的上游 `apt`。
 Python 的占用及性能取决于程序和依赖；`linux-libc-dev` 是头文件，安装本身不造成内存泄漏。
 
-公钥指纹：`117234CA3D793137BE651EC6D2F2944324FA4E65`。
+请通过独立的可信渠道核对公钥指纹。密钥轮换后，旧版系统需要先更新信任的公钥。
+详见[更新签名和密钥更换说明](https://github.com/zengyiqian2014-boop/mnOS/blob/main/live/update/SIGNING.md)。
 软件源：`https://github.com/zengyiqian2014-boop/mnOS/releases/download/updates-stable/`。

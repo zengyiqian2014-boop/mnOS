@@ -11,7 +11,18 @@ esac
 [[ "${RELEASE_TAG:?}" =~ ^v[0-9]+\.[0-9]+-(full|lite)-preview\.[0-9]+$ ]]
 [[ "$RELEASE_TAG" == *"-$FLAVOR-preview."* ]]
 test "${GH_REPO:?}" = zengyiqian2014-boop/mnOS
-work=$(mktemp -d)
+scripts=$(cd "$(dirname "$0")" && pwd)
+work=${RUNNER_TEMP:?}/mnos-publish-flavor
+case "${1:-}" in
+  prepare) mkdir -m700 "$work" ;;
+  publish)
+    cd "$work"
+    sha=$(cat release/SOURCE_COMMIT.txt)
+    [[ "$sha" == "$GITHUB_SHA" ]]
+    (cd release && sha256sum --check --strict SHA256SUMS) ;;
+  *) exit 2 ;;
+esac
+if [[ $1 == prepare ]]; then
 cd "$work"
 for pair in "$BUILD_RUN:$workflow:build" "$AUTH_RUN:authentication.yml:auth"; do
   IFS=: read -r run path kind <<< "$pair"
@@ -45,7 +56,6 @@ for arch in amd64 arm64; do
   old="mnOS-2.0-preview-installer$suffix-$arch.iso"
   test "$(cat "$arch/source-installer-$arch.txt")" = "$sha"
   (cd "$arch" && sha256sum --check --strict "$old.sha256")
-  log="$arch/validation/install-vm.log"
   # The harness also writes separate serial logs. Check actual installed-system
   # markers, not just its exit status or an installer screenshot.
   grep -q '^MNOS_DISK_DESKTOP_PASS' "$arch/validation/disk-virtio.log"
@@ -79,6 +89,8 @@ tar -czf release/installation-validation.tar.gz evidence
 cat > notes.md <<EOF
 mnOS Linux ${FLAVOR^} 安装预览版，AMD64 / ARM64 各一份完整 ISO。
 
+本页为普通安装介质，需要关闭 Secure Boot。需要可信启动的部署请参阅 [UEFI 安装介质签名说明](https://github.com/$GH_REPO/blob/$sha/live/secure-media/README.md)。
+
 此版本使用维护中的 Linux 内核；自研内核版另行发布。相同架构的 ISO 同时用于已验证的虚拟机和支持的 UEFI 硬件，并不保证所有设备兼容。
 
 - Full：桌面、Firefox、VS Code、C/C++ 与 CTF 工具，可选密码 + 验证器。支持本机二维码和手动密钥绑定。
@@ -95,6 +107,10 @@ Native 的初期 Linux 客体仍不支持 APT、网络或 Linux GUI 应用；本
 
 [安装测试](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN) · [认证测试](https://github.com/$GH_REPO/actions/runs/$AUTH_RUN) · [签名更新资源](https://github.com/$GH_REPO/releases/tag/updates-stable)
 EOF
+bash "$scripts/record-media.sh" "$RELEASE_TAG" release
+(cd release && sha256sum mnos-media.json >> SHA256SUMS)
+exit 0
+fi
 if gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,targetCommitish > existing.json 2>/dev/null; then
   jq -e --arg sha "$sha" '.isDraft == true and .targetCommitish == $sha' existing.json >/dev/null
 else
