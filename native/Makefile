@@ -134,7 +134,13 @@ guest-session-test: $(GUEST_TEST_OBJECTS)
 	$(CC) $(GUEST_TEST_FLAGS) $^ -DMNOS_TEST_MISSING_ROOT tests/linux_guest_image.S -o build/linux-guest-incomplete
 	./build/linux-guest-incomplete --absent
 
-host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input-test guest-session-test build/host/monocypher.o
+.PHONY: browser-frame-test
+browser-frame-test:
+	mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/browser_frame.cpp -o build/browser-frame-test
+	./build/browser-frame-test
+
+host-tests: uvc-tests memory-tests installer-storage-test display-test arm-input-test guest-session-test browser-frame-test build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o

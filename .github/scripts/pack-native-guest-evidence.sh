@@ -11,7 +11,19 @@ arch=$1
 build=$2
 archive=$3
 [[ ! -e $archive && ! -L $archive ]]
-sh "$(dirname "$0")/verify-native-guest-evidence.sh" "$arch" "$build/desktop/guest-validation-$arch.log"
+driver="$build/desktop/guest-validation-$arch.log"
+sh "$(dirname "$0")/verify-native-guest-evidence.sh" "$arch" "$driver"
+# Older runs have a single capture. Require both for newly built archives.
+[[ $(grep -Fxc "FIREFOX CANVAS PASS $arch: two consecutive complete frames" "$driver") == 1 ]] || {
+    echo 'Missing or duplicate browser frame result' >&2
+    exit 1
+}
+for frame in "$build/desktop/$arch-linux-guest-firefox"{-first,}.ppm; do
+    [[ -f $frame && -s $frame && ! -L $frame ]] || {
+        printf 'Missing Firefox capture: %s\n' "$frame" >&2
+        exit 1
+    }
+done
 boot="$build/guest-boot.log"
 [[ -f $boot && ! -L $boot ]]
 [[ $(grep -c '^GUEST BOOT PASS ' "$boot") == 1 ]] || {

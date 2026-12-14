@@ -18,6 +18,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include "browser_frame.hpp"
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -62,23 +63,6 @@ static bool guest_frame_changed(const fs::path &before,const fs::path &after,uns
         if(delta>24)changed++;
     }
     return changed>(size_t)width*height/20;
-}
-static bool browser_rendered(const fs::path &path,unsigned x,unsigned y,unsigned width,unsigned height) {
-    std::ifstream image(path,std::ios::binary);std::string magic;unsigned w=0,h=0,max=0;
-    image>>magic>>w>>h>>max;
-    require(magic=="P6"&&w&&h&&w<=8192&&h<=8192&&max==255,"browser PPM header");
-    require(x+width<=w&&y+height<=h,"browser framebuffer rectangle");
-    image.get();size_t pink=0,cyan=0;
-    for(size_t i=0;i<(size_t)w*h;i++) {
-        unsigned char rgb[3];image.read((char *)rgb,3);require((bool)image,"truncated browser framebuffer");
-        unsigned px=i%w,py=i/w;
-        if(px<x||px>=x+width||py<y||py>=y+height)continue;
-        if(rgb[0]==0xe3&&rgb[1]==0x43&&rgb[2]==0x97)pink++;
-        if(rgb[0]==0x59&&rgb[1]==0xd6&&rgb[2]==0xea)cyan++;
-    }
-    // These blocks exist only after our page's JavaScript paints its canvas.
-    // A running process, empty window or first-run page cannot satisfy this.
-    return pink>200&&cyan>200;
 }
 static pid_t launch(const std::vector<std::string> &args) {
     pid_t p = fork();
@@ -800,13 +784,19 @@ int main(int argc, char **argv) {
                 std::cout<<"Firefox window elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 vm.command("linux resume","UI: page 7");
                 auto browser_frame=build/(arch+"-linux-guest-firefox.ppm");
+                auto first_frame=build/(arch+"-linux-guest-firefox-first.ppm");
+                mnos_test::BrowserFrame canvas(sx,sy,dw,dh);
                 auto render_deadline=Clock::now()+3600s;
                 for(;;) {
                     vm.screenshot(browser_frame);
-                    if(browser_rendered(browser_frame,sx,sy,dw,dh))break;
+                    std::ifstream image(browser_frame,std::ios::binary);
+                    if(canvas.ready(image))break;
+                    if(canvas.has_candidate())
+                        fs::copy_file(browser_frame,first_frame,fs::copy_options::overwrite_existing);
                     require(Clock::now()<render_deadline,"Firefox did not render the offline JavaScript canvas");
                     vm.poll_serial();std::this_thread::sleep_for(3s);
                 }
+                std::cout<<"FIREFOX CANVAS PASS "<<arch<<": two consecutive complete frames"<<std::endl;
                 std::cout<<"Firefox startup and rendering elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 std::cout<<"LINUX APPLICATIONS PASS "<<arch<<": real GTK application center, installed desktop entry, Mousepad and Firefox JavaScript canvas\n";
                 vm.page_key("f5",4);
