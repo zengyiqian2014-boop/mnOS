@@ -78,7 +78,19 @@ build/host/monocypher.o: vendor/monocypher/monocypher.c vendor/monocypher/monocy
 	mkdir -p build/host
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -c $< -o $@
 
-host-tests: uvc-tests build/host/monocypher.o
+# Prefix kernel implementations in the hosted test so libc remains an
+# independent reference and the sanitizers retain their own interceptors.
+build/host/string.o: src/string.c include/kernel.h Makefile
+	mkdir -p build/host
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation -ffreestanding -fno-builtin -fsanitize=address,undefined -Iinclude \
+	    $(foreach fn,abs labs strchr memset memcpy memmove memcmp strlen strncmp strcmp,-D$(fn)=native_$(fn)) -c $< -o $@
+
+.PHONY: memory-tests
+memory-tests: build/host/string.o
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/memory_ops.c $< -o build/memory-ops-test
+	./build/memory-ops-test
+
+host-tests: uvc-tests memory-tests build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o

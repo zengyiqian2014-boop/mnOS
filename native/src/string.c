@@ -1,5 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "kernel.h"
+
+/* The kernel can't borrow userspace SIMD state. Move complete words using
+ * integer registers, then handle the exact tail without touching more bytes.
+ * Explicit aliasing permits copying arbitrary object representations. */
+#ifdef __x86_64__
+typedef uint64_t memory_word __attribute__((__may_alias__, __aligned__(1)));
+#else
+typedef uint64_t memory_word __attribute__((__may_alias__));
+#endif
+#define WORD_MASK (_Alignof(memory_word) - 1u)
+
 int abs(int n) {return n<0?-n:n;}
 char *strchr(const char *s,int c) {do {if(*s==(char)c)return (char *)s;}while(*s++);return NULL;}
 long labs(long n) {return n<0?-n:n;}
@@ -10,6 +21,18 @@ void *memmove(void *dst,const void *src,size_t n) {
 }
 void *memset(void *dst, int c, size_t n) {
     uint8_t *d = dst;
+    if (n >= sizeof(memory_word)) {
+        memory_word fill = (uint8_t)c * UINT64_C(0x0101010101010101);
+        while ((uintptr_t)d & WORD_MASK) {
+            *d++ = (uint8_t)c;
+            --n;
+        }
+        while (n >= sizeof(memory_word)) {
+            *(memory_word *)d = fill;
+            d += sizeof(memory_word);
+            n -= sizeof(memory_word);
+        }
+    }
     while (n--)
         *d++ = (uint8_t)c;
     return dst;
@@ -17,6 +40,20 @@ void *memset(void *dst, int c, size_t n) {
 void *memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = dst;
     const uint8_t *s = src;
+    /* On strict-alignment targets a byte prefix can align both pointers
+     * only if their initial offsets agree. Otherwise use the byte path. */
+    if (n >= sizeof(memory_word) && !(((uintptr_t)d ^ (uintptr_t)s) & WORD_MASK)) {
+        while ((uintptr_t)d & WORD_MASK) {
+            *d++ = *s++;
+            --n;
+        }
+        while (n >= sizeof(memory_word)) {
+            *(memory_word *)d = *(const memory_word *)s;
+            d += sizeof(memory_word);
+            s += sizeof(memory_word);
+            n -= sizeof(memory_word);
+        }
+    }
     while (n--)
         *d++ = *s++;
     return dst;
