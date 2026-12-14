@@ -176,11 +176,15 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
         struct efi_time {uint16_t year;uint8_t month,day,hour,minute,second,pad;uint32_t nano;int16_t zone;uint8_t daylight,pad2;} t;
         struct runtime {struct header hdr;uint64_t (*get_time)(void *,void *);};
         struct runtime *rt=s->runtime;
-        if(!rt->get_time(&t,NULL)) {
+        if (rt->get_time && !rt->get_time(&t, NULL)) {
+            __asm__ volatile("isb" ::: "memory");
+            uint64_t counter = sys_read(cntpct_el0);
             uint64_t epoch;
             if(clock_calendar(t.year,t.month,t.day,t.hour,t.minute,t.second,&epoch)) {
                 if(t.zone>=-1440&&t.zone<=1440)epoch=(uint64_t)((int64_t)epoch-(int64_t)t.zone*60);
-                platform.firmware_epoch=epoch;
+                platform.firmware_clock = (struct arm_firmware_clock){
+                    epoch, counter, sys_read(cntfrq_el0)
+                };
             }
         }
     }

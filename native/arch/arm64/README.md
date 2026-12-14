@@ -6,11 +6,25 @@ not run underneath it. The allocator, MNFS, accounts, password hashing, file
 commands, fonts and GUI are shared with x86_64. The ARM exception, page-table,
 GIC, PSCI, PL011, VirtIO and firmware code is original C/assembly.
 
+## Authentication clock
+
+The kernel reads an enabled PL031 RTC when provided by the device tree.
+On systems where firmware owns the RTC, the UEFI loader pairs a UTC sample
+with the Arm generic physical counter. Elapsed whole seconds come from
+counter deltas at the sampled frequency. This keeps time through delayed or
+coalesced scheduler interrupts, including the time spent leaving firmware.
+A missing UTC source, a reset counter or a changed frequency makes this
+fallback unavailable. An enrolled account can still use a one-use recovery
+code with its password. The TOTP window and persisted replay checks apply
+unchanged. Set the firmware clock to UTC if it provides no timezone. After
+a VM pause, verify the guest clock if the hypervisor also paused the counter.
+
 ## Build and boot
 
-Build/QA dependencies stay on the host. Neither native ISO contains Python,
-Linux, Firefox or CTF programs. Those applications remain in the separate
-[desktop preview](../../../live/README.md).
+Build and QA tools stay on the host. The default native images do not include
+Linux. A Full desktop installer can also carry the optional [RV64 Linux
+guest](../../guest/README.md), which runs inside mnOS after user confirmation.
+The [Linux edition](../../../live/README.md) boots its own Linux kernel.
 
 From the repository root on an x86_64 or ARM64 Docker host:
 

@@ -2,9 +2,13 @@
 #include "platform.h"
 #include "usb.h"
 bool arch_time(uint64_t *epoch) {
-    if(platform.rtc) {*epoch=*(volatile uint32_t *)platform.rtc;return *epoch>=1577836800ULL;}
-    if(platform.firmware_epoch) {*epoch=platform.firmware_epoch+ticks/PIT_HZ;return true;}
-    return false;
+    if (platform.rtc) {
+        *epoch = mmio_read(platform.rtc);
+        return *epoch >= 1577836800ULL;
+    }
+    __asm__ volatile("isb" ::: "memory");
+    return arm_firmware_time(&platform.firmware_clock, sys_read(cntpct_el0),
+                             sys_read(cntfrq_el0), epoch);
 }
 struct boot_info boot;
 struct arm_platform platform;
