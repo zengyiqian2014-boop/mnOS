@@ -125,7 +125,7 @@ jobs:
           for mode in "${modes[@]}"; do
             docker run --rm --init --network none -v "$PWD/live/tests:/tests:ro" \
               -v "$PWD/live/out:/out" mnos-live-builder \
-              python3 /tests/boot.py "/out/mnOS-2.0-preview-${{ matrix.profile }}-${{ matrix.arch }}.iso" \
+              bash /tests/boot.sh "/out/mnOS-2.0-preview-${{ matrix.profile }}-${{ matrix.arch }}.iso" \
               --arch "${{ matrix.arch }}" --mode "$mode" --output "/out/boot-${{ matrix.profile }}-${{ matrix.arch }}"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

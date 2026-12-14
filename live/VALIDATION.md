@@ -6,6 +6,13 @@ Entries below describe the listed revisions. Earlier Secure Boot results
 record whether a signed Linux loader reached login. They provide no evidence
 of authentication for external live files. Current signed installer tests
 are documented in [verified media](secure-media/README.md).
+The ordinary boot test runs BIOS and UEFI on AMD64, and UEFI on ARM64.
+Run `bash live/tests/boot.sh ISO --arch amd64` inside the matching builder.
+Only the combined AMD64 image has a Multiboot entry. Select it explicitly
+with `--mode native`. The test adjusts only the menu default and timeout
+in a temporary copy, without replacing the kernel.
+Use `live/tests/sealed-boot.sh` in the verified-media test container to
+exercise enforced Secure Boot and the checks before disk writes.
 
 ## Installer preview.2 — 2026-10-16
 
@@ -288,7 +295,8 @@ support here is 2D; physical GPU acceleration is not validated.
 The combined desktop ISO's native entry also passed 8/8 through BIOS and OVMF
 after adding the EFI Multiboot2 modules from the same GRUB package version as
 the signed EFI core. The standalone native ISO did not expose that packaging
-defect. `live/tests/boot.py` now tests the combined entry in both firmware modes.
+defect. The combined entry test is now `live/tests/boot.sh --mode native`
+with the ISO path supplied first.
 Its temporary ISO changes only the default menu selection and timeout; kernel,
 EFI binaries, modules and menu-entry commands are unchanged.
 
