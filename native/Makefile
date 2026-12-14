@@ -8,6 +8,9 @@ endif
 # A freestanding kernel has no glibc __*_chk runtime. Hosted tests retain the
 # compiler's fortification and sanitizers; only native objects undefine it.
 CFLAGS = -std=c11 -O2 -g -ffreestanding -U_FORTIFY_SOURCE -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -m64 -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -Wno-misleading-indentation -Iinclude
+# The installer embeds kernel and user ELFs. Keep their debug data independent
+# of the checkout path, including directory names on the signing workstation.
+CFLAGS += -ffile-prefix-map="$(CURDIR)"=.
 CFLAGS += -DMNOS_LITE=$(if $(filter lite,$(FLAVOR)),1,0)
 # Freestanding user ELFs have a different ABI. The kernel supplies its own
 # global guard because there is no host C library or TLS to initialize one.
@@ -48,7 +51,7 @@ build/user.elf: user/x86.S user/x86.ld
 	$(LD) -nostdlib -z max-page-size=0x1000 -T user/x86.ld -o $@ build/user-exec.o
 build/exec-image.o: build/user.elf
 build/exec-image.o: build/user/hello.elf build/user/spin.elf
-build/user/%.elf: user/example.c user/api.h include/file_api.h user/app-x86.ld
+build/user/%.elf: user/example.c user/api.h include/file_api.h user/app-x86.ld Makefile
 	mkdir -p build/user
 	$(CC) $(CFLAGS) -mcmodel=large -DPROGRAM_$* -c user/example.c -o build/user/$*.o
 	$(LD) -nostdlib -z max-page-size=0x1000 -T user/app-x86.ld -o $@ build/user/$*.o

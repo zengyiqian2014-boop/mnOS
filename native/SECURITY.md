@@ -30,6 +30,18 @@ AMD64 和 ARM64 各有一份离线安装镜像。安装后由 UEFI 启动 mnOS �
    `help` 为英文，`help -cn` 为中文，`help -cn passwd` 查看改密流程。
    `su` 请求管理员权限，`exit` 返回原账号，`lock` 锁定会话。
 
+## 核对纯原生 ISO
+
+在相同版本的构建工具下，从干净的源码树进入 `native/`，执行
+`GUEST=0 FLAVOR=full sh installer/build.sh`，再执行 `bash tests/rebuild_media.sh`。
+第二步在另一个目录内重新编译两种架构，并逐字节比对 ISO。构建脚本将调试信息里的
+源码根目录映射到相对路径，根据安装器内容生成介质编号。默认文件时间固定为
+2026-01-01 00:00 UTC，和发布日期无关。若打包方设置了 `SOURCE_DATE_EPOCH`，
+比对时也要使用相同值。默认构建环境见 [Builder.Dockerfile](Builder.Dockerfile)。
+
+这个检查针对纯原生普通版。它不保证不同版本编译器、不同签名或独立下载的 Linux
+客体软件包能得到相同字节。比对通过仍需另行确认源码和发布者身份。
+
 ## 内核和账号
 
 - 内核 C 代码使用编译器的强栈保护。启动 CPU 尝试从可靠随机源生成本次启动的保护值，

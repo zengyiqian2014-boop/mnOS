@@ -8,6 +8,7 @@ export GUEST=0
 bash tests/process_ci.sh 2>&1 | tee build/desktop/process-regression.log
 cp build/process-host-tests.log build/desktop/host-tests.log
 installer/build.sh | tee build/desktop/build.log
+bash tests/rebuild_media.sh | tee build/desktop/rebuild.log
 c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/desktop_vm.cpp -o build/desktop-vm
 for arch in amd64 arm64; do
   build/desktop-vm build/desktop "$arch" 2>&1 | tee "build/desktop/validation-$arch.log"

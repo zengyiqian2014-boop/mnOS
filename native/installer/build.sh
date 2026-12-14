@@ -2,6 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 umask 022
+# mtools records local civil time in FAT entries. Use a fixed UTC epoch
+# unless the distributor specifies one within FAT's 1980..2107 date range.
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1767225600}
+case "$SOURCE_DATE_EPOCH" in *[!0-9]*) echo 'Invalid SOURCE_DATE_EPOCH' >&2; exit 2 ;; esac
+if [ "${#SOURCE_DATE_EPOCH}" -gt 10 ] || [ "$SOURCE_DATE_EPOCH" -lt 315532800 ] ||
+   [ "$SOURCE_DATE_EPOCH" -gt 4354819199 ]; then
+    echo 'SOURCE_DATE_EPOCH outside FAT date range' >&2
+    exit 2
+fi
+stamp=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d%H%M%S00)
 # The builder receives public certificates and detached signatures only.
 # Never accept a replacement executable from the signing station.
 usage() {
@@ -112,7 +122,11 @@ for arch in $ARCHES; do
     size=$(( (bytes + 8 * 1024 * 1024 + 1048575) / 1048576 ))
     esp="$work/iso/boot/efi.img"
     truncate -s "${size}M" "$esp"
-    mkfs.vfat "$esp" >/dev/null
+    # Stable IDs for copies of the same media. Installation targets still
+    # get their own disk and partition GUIDs, independent of these values.
+    digest=$(sha256sum "$out/INSTALL.EFI")
+    disk_guid=$(printf '%.32s' "$digest")
+    mkfs.vfat --invariant -i "$(printf '%.8s' "$digest")" "$esp" >/dev/null
     mmd -i "$esp" ::EFI ::EFI/BOOT
     mcopy -i "$esp" "$out/INSTALL.EFI" "::EFI/BOOT/$efi"
     printf '%s\n' "$FLAVOR" > "$work/iso/FLAVOR.txt"
@@ -127,7 +141,10 @@ for arch in $ARCHES; do
     # outside that extent and appears empty. Keep the ESP *inside* the ISO,
     # and point its GPT entry at the same bytes for USB/disk boot as well.
     image="$work/result.iso"
-    xorriso -as mkisofs -quiet -R -J -V MNOS_DESKTOP -e boot/efi.img -no-emul-boot -efi-boot-part --efi-boot-image --protective-msdos-label -o "$image" "$work/iso"
+    xorriso -as mkisofs -quiet -r -J -V MNOS_DESKTOP \
+        --gpt_disk_guid "$disk_guid" --modification-date="$stamp" --set_all_file_dates "$stamp" \
+        -e boot/efi.img -no-emul-boot -efi-boot-part --efi-boot-image --protective-msdos-label \
+        -o "$image" "$work/iso"
     # Read the finished ISO back rather than checking the staging directory.
     xorriso -report_about SORRY -osirrox on -indev "$image" \
         -extract /MNOS-EDITION.txt "$work/edition" \
