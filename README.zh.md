@@ -165,16 +165,18 @@ AMD64 安装完成、移除 ISO 后从硬盘启动的实测画面；后台的 VS
 
 - 完整 FHS 目录结构（`/bin /etc /usr /var /proc /sys ...`）
 - busybox 用户空间，400+ applet（sh、vi、top、grep、awk...）
-- 开机自动进入 shell（无登录），启动日志结束后**清屏并显示系统信息卡片**
-- 彩色提示符 `[\W]#`，以及快捷命令 `off`（关机）`rb`（重启）`ll`（列文件）
+- 每次启动都要为普通账号 `user` 设密，系统锁定 `root`，VGA 和串口登录都要验证密码
+- 普通账号使用彩色提示符 `[\W]$`，`ll` 列出文件
 - GRUB 菜单与内核 framebuffer 同为 **1280×720（16:9）**
 - 串口 / VGA 双控制台输出，`ls`、`mneofetch` 等命令两边都能正常显示
-- 静态根文件系统打包，启动快（约 3 秒到 shell）
+- 根文件系统和用户数据均在内存中，重启后清空
 - 本地 **`ai`** 对话机器人：纯 Python 实现的 MiniMind2（llama）CPU 推理，输入 `ai` 即可聊天
 
 ## 运行
 
-构建后可以直接启动，脚本默认读取仓库上一级目录中的 ISO：
+构建后脚本会读取仓库上一级目录中的 ISO。默认只在本机 `tty1` 设密，串口等待设密完成。
+纯串口环境需先运行 `SETUP_CONSOLE=ttyS0 ./build.sh`。仅将首次设置的控制台交给可信操作员。
+持有启动介质或能改写引导参数的人仍能控制这套临时系统。
 
 ```bash
 ./run.sh                          # QEMU 显示窗口，1024 MiB 内存
@@ -206,14 +208,15 @@ WITH_DESKTOP=1 DEFAULT_DESKTOP=1 ./build.sh
 ./run.sh
 ```
 
-桌面直接使用 Linux framebuffer，提供终端入口、实时内存与运行时间、
-快捷键帮助和关机／重启确认。按 **T** 打开终端，输入 `exit` 返回桌面；
+设密时至少输入 12 字节并再次确认。桌面在 `user` 登录后直接使用
+Linux framebuffer，提供终端入口、实时内存与运行时间、
+快捷键帮助和关闭桌面的确认。按 **T** 打开终端，输入 `exit` 返回桌面；
 Tab／方向键与 Enter 选择卡片，**S** 查看系统状态，Esc 返回或退出到控制台。
 鼠标需要内核提供 `/dev/input/mice`。原内核可用键盘操作，下面的可选 QEMU
 内核也启用了鼠标支持。
 
-需要 Linux 虚拟终端和至少 640×480 的真彩色 framebuffer。在已运行的 Shell
-里输入 `start-desktop`，可在 tty2 启动桌面。串口终端和 GRUB 原控制台菜单保留；
+需要 Linux 虚拟终端和至少 640×480 的真彩色 framebuffer。从已登录的 tty1
+输入 `start-desktop` 可手动启动桌面，退出后返回原终端。自动启动的桌面退出后会注销。串口终端和 GRUB 原控制台菜单保留；
 不设置 `DEFAULT_DESKTOP=1` 就仍以控制台为默认入口。文件仍保存在内存里。
 
 构建桌面需要 C 编译器及静态 libc 开发文件（Debian 可安装 `gcc libc6-dev`），
@@ -253,7 +256,8 @@ cc -fsanitize=address,undefined -g tests/test_desktop.c -o /tmp/test-desktop
 ./build.sh          # 重新打包 initramfs 并生成 ../mnOSv1.7.iso
 ```
 
-依赖：`grub-mkrescue`、`cpio`、`gzip`，以及内核源码里的 `gen_init_cpio`
+构建需要静态 libc 和 libcrypt（Debian 可安装 `build-essential libcrypt-dev`）、
+`grub-mkrescue`、`cpio`、`gzip` 和内核源码里的 `gen_init_cpio`
 （可用 `GEN_INIT_CPIO=/path/to/gen_init_cpio` 覆盖，`OUT=...` 指定输出路径，
 `KERNEL_SRC=...` 指定内核源码目录）。
 
@@ -291,58 +295,13 @@ printf '/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n' > mnOS/etc/ld.so.con
 ldconfig -r mnOS
 ```
 
-#### 3. initramfs（无需 root）
+#### 3. 生成带登录验证的镜像
 
-设备节点不用 `mknod`，用内核自带的 `gen_init_cpio` 写进 cpio 头即可：
+请通过下面的构建脚本生成设备节点、设密程序和权限正确的文件系统。不要沿用历史版本的预打包归档。
 
 ```bash
-cat > devspec <<'EOF'
-dir /proc 0755 0 0
-dir /sys 0755 0 0
-dir /dev 0755 0 0
-nod /dev/console 0600 0 0 c 5 1
-nod /dev/tty      0666 0 0 c 5 0
-nod /dev/tty0     0600 0 0 c 4 0
-nod /dev/tty1     0600 0 0 c 4 1
-nod /dev/ttyS0    0666 0 0 c 4 64
-nod /dev/null     0666 0 0 c 1 3
-nod /dev/zero     0666 0 0 c 1 5
-nod /dev/random   0666 0 0 c 1 8
-nod /dev/urandom  0666 0 0 c 1 9
-nod /dev/ptmx     0666 0 0 c 5 2
-EOF
-linux/usr/gen_init_cpio devspec > dev.cpio
-
-# 两个归档拼接：设备节点在前，文件系统在后（内核支持拼接 cpio）
 cd mnOS
-find . -path ./boot -prune -o -path ./.git -prune -o -print | cpio --owner 0:0 -H newc -o > ../tree.cpio
-cd ..
-cat dev.cpio tree.cpio | gzip -9 > mnOS/boot/initramfs.cpio.gz
-```
-
-#### 4. 打包 ISO
-
-```bash
-mkdir -p staging/boot/grub
-cp mnOS/boot/bzImage        staging/boot/
-cp mnOS/boot/initramfs.cpio.gz staging/boot/
-
-cat > staging/boot/grub/grub.cfg <<'EOF'
-insmod all_video
-if loadfont unicode; then
-    set gfxmode=1280x720
-    set gfxpayload=1280x720
-    terminal_output gfxterm
-fi
-set timeout=5
-set default=0
-menuentry "mnOS" {
-    linux /boot/bzImage video=Virtual-1:1280x720 console=tty0 console=ttyS0,115200
-    initrd /boot/initramfs.cpio.gz
-}
-EOF
-
-grub-mkrescue -o mnOSv1.7.iso staging/
+GEN_INIT_CPIO=/path/to/gen_init_cpio ./build.sh
 ```
 
 ## 目录结构
@@ -353,11 +312,11 @@ mnOS/
 ├── bin/            # busybox 及 applet 符号链接（含 mneofetch 信息卡片）
 ├── sbin/           # init、getty 等系统命令
 ├── etc/
-│   ├── inittab     # sysinit + 双控制台 shell
+│   ├── inittab     # sysinit + 双控制台认证登录
 │   ├── init.d/rcS  # 挂载文件系统 → 等待日志静默 → 清屏 → 输出信息卡片
 │   ├── profile     # 彩色 PS1、快捷命令 alias
 │   └── ...
-├── boot/           # bzImage + initramfs.cpio.gz
+├── boot/           # bzImage + 构建时生成的 initramfs.cpio.gz
 ├── opt/ai/         # MiniMind2 推理引擎 + 模型 + numpy/regex
 ├── assets/         # README 截图
 ├── build.sh        # 一键构建脚本

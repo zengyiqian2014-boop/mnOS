@@ -1,0 +1,32 @@
+name: Legacy console sign-in
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/legacy-console.yml'
+      - 'bin/**'
+      - 'boot/**'
+      - 'desktop/**'
+      - 'etc/**'
+      - 'init'
+      - 'sbin/**'
+      - 'build.sh'
+      - 'tests/**'
+      - 'tools/legacy-enroll.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  consoles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install QEMU and BIOS image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libcrypt-dev \
+            grub-common grub-pc-bin xorriso mtools cpio qemu-system-x86 seabios
+      - name: Check both consoles and the authenticated framebuffer desktop
+        run: bash tests/legacy-boot.sh

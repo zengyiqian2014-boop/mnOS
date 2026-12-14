@@ -4,4 +4,9 @@ if [ ! -x /usr/bin/mnos-desktop ]; then
     echo 'Desktop is not installed. Build the ISO with WITH_DESKTOP=1.' >&2
     exit 1
 fi
-exec /bin/openvt -c 2 -s -w -- /usr/bin/mnos-desktop
+if [ "$(id -u)" != 1000 ] || [ "$(tty 2>/dev/null)" != /dev/tty1 ]; then
+    echo 'Sign in as user on tty1 to open the desktop.' >&2
+    exit 1
+fi
+export MNOS_DESKTOP_SESSION=1
+exec /usr/bin/mnos-desktop

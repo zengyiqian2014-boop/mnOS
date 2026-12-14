@@ -1,5 +1,6 @@
 # Build artifacts
 /*.iso
+/boot/initramfs.cpio.gz
 
 # Runtime mounts / test scratch (not part of the source tree)
 /dev/

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# getty supplies the login name. Never pass console input through as options.
+set -eu
+if [ "${1-}" = -- ]; then shift; fi
+if [ "$#" != 1 ] || [ "$1" != user ]; then
+    sleep 2
+    printf 'Login incorrect\n'
+    exit 1
+fi
+# This BusyBox prints its prompt before it turns off echo. Disable it first
+# so even immediate serial input stays private. The login shell restores it.
+/bin/stty -echo -echonl
+exec /bin/login user

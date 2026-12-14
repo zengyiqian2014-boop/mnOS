@@ -198,16 +198,21 @@ that legacy edition; use [live/README.md](live/README.md) for the dual-boot desk
 
 - Complete FHS layout (`/bin /etc /usr /var /proc /sys ...`)
 - busybox userland with 400+ applets (sh, vi, top, grep, awk, ...)
-- Auto-login shell: once the boot logs settle it **clears the screen and prints a system-info card**
-- Colored prompt `[\W]#` plus shortcuts `off` (poweroff), `rb` (reboot), `ll` (ls -l)
+- Authenticated shell: each RAM-only boot asks for a non-root `user` password, then both consoles use `getty`/`login`
+- Locked root account and no blank passwords in the image
+- Colored non-root prompt `[\W]$` plus the `ll` (`ls -l`) shortcut
 - GRUB menu and kernel framebuffer both at **1280×720 (16:9)**
-- Dual console output (serial + VGA): commands like `ls` and `mneofetch` render on both
-- Single packed rootfs in initramfs, fast boot (~3 s to shell)
+- Dual console output (serial + VGA): the system-info card and authenticated login render on both
+- Single packed rootfs in initramfs, fast boot to login
 - Local **`ai`** chatbot: pure-Python MiniMind2 (llama) inference on CPU — just type `ai`
 
 ## Run
 
-After building, the launcher finds the ISO next to the repository:
+The launcher looks next to the repository for the ISO. Only tty1 can set the
+initial password by default. For a serial-only system, build first with
+`SETUP_CONSOLE=ttyS0 ./build.sh`. Use a trusted console for first setup. The
+password must be at least 12 bytes. Anyone able to replace the boot media or
+edit the boot parameters still controls this temporary system.
 
 ```bash
 ./run.sh                          # QEMU window, 1024 MiB RAM
@@ -239,15 +244,17 @@ WITH_DESKTOP=1 DEFAULT_DESKTOP=1 ./build.sh
 ./run.sh
 ```
 
-This adds a small framebuffer launcher with a terminal, live memory/uptime view,
-keyboard help, and shutdown/restart confirmation. Press **T** for the terminal;
-type `exit` to return. Tab/arrow keys and Enter select a card, **S** opens system
-information, and Esc goes back or exits to the console. Mouse input is supported
-when the kernel provides `/dev/input/mice`. The bundled kernel can use the
-keyboard; the optional QEMU kernel below also enables mouse input.
+After the non-root `user` signs in, this adds a small framebuffer launcher with
+a terminal, live memory/uptime view, keyboard help, and a desktop exit
+confirmation. Press **T** for the terminal; type `exit` to return. Tab/arrow
+keys and Enter select a card, **S** opens system information, and Esc goes back
+or closes the desktop. Mouse input is supported when the kernel provides
+`/dev/input/mice`. The bundled kernel can use the keyboard; the optional QEMU
+kernel below also enables mouse input.
 
 The desktop needs a Linux virtual console and a true-color framebuffer of at
-least 640×480. `start-desktop` opens it on tty2 from a running shell. The serial
+least 640×480. Run `start-desktop` from a signed-in tty1 to return to that shell
+on exit. Closing an automatically launched desktop signs out. The serial
 console stays available, and the original console entry remains in GRUB. Leave
 out `DEFAULT_DESKTOP=1` to keep that entry as the default. Files still live in RAM.
 
@@ -291,7 +298,8 @@ cc -fsanitize=address,undefined -g tests/test_desktop.c -o /tmp/test-desktop
 ./build.sh          # repack initramfs and produce ../mnOSv1.7.iso
 ```
 
-Requires `grub-mkrescue`, `cpio`, `gzip`, and the kernel's `gen_init_cpio`
+Requires a C compiler, static libc and libcrypt (Debian packages `build-essential
+libcrypt-dev`), `grub-mkrescue`, `cpio`, `gzip` and the kernel's `gen_init_cpio`
 (override with `GEN_INIT_CPIO=/path/to/gen_init_cpio`; `OUT=...` sets the output
 path; `KERNEL_SRC=...` sets the kernel source dir).
 
@@ -329,60 +337,13 @@ printf '/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n' > mnOS/etc/ld.so.con
 ldconfig -r mnOS
 ```
 
-#### 3. initramfs (no root needed)
+#### 3. Package the authenticated image
 
-Device nodes are written straight into the cpio header with the kernel's
-`gen_init_cpio` — no `mknod`, no root:
+Use the build script to include the device nodes, enrollment helper and file permissions. Discard prebuilt initramfs archives from older versions.
 
 ```bash
-cat > devspec <<'EOF'
-dir /proc 0755 0 0
-dir /sys 0755 0 0
-dir /dev 0755 0 0
-nod /dev/console 0600 0 0 c 5 1
-nod /dev/tty      0666 0 0 c 5 0
-nod /dev/tty0     0600 0 0 c 4 0
-nod /dev/tty1     0600 0 0 c 4 1
-nod /dev/ttyS0    0666 0 0 c 4 64
-nod /dev/null     0666 0 0 c 1 3
-nod /dev/zero     0666 0 0 c 1 5
-nod /dev/random   0666 0 0 c 1 8
-nod /dev/urandom  0666 0 0 c 1 9
-nod /dev/ptmx     0666 0 0 c 5 2
-EOF
-linux/usr/gen_init_cpio devspec > dev.cpio
-
-# concatenate two archives: devices first, filesystem second (the kernel
-# understands concatenated cpio)
 cd mnOS
-find . -path ./boot -prune -o -path ./.git -prune -o -print | cpio --owner 0:0 -H newc -o > ../tree.cpio
-cd ..
-cat dev.cpio tree.cpio | gzip -9 > mnOS/boot/initramfs.cpio.gz
-```
-
-#### 4. Build the ISO
-
-```bash
-mkdir -p staging/boot/grub
-cp mnOS/boot/bzImage        staging/boot/
-cp mnOS/boot/initramfs.cpio.gz staging/boot/
-
-cat > staging/boot/grub/grub.cfg <<'EOF'
-insmod all_video
-if loadfont unicode; then
-    set gfxmode=1280x720
-    set gfxpayload=1280x720
-    terminal_output gfxterm
-fi
-set timeout=5
-set default=0
-menuentry "mnOS" {
-    linux /boot/bzImage video=Virtual-1:1280x720 console=tty0 console=ttyS0,115200
-    initrd /boot/initramfs.cpio.gz
-}
-EOF
-
-grub-mkrescue -o mnOSv1.7.iso staging/
+GEN_INIT_CPIO=/path/to/gen_init_cpio ./build.sh
 ```
 
 ## Layout
@@ -393,11 +354,11 @@ mnOS/
 ├── bin/            # busybox + applet symlinks (includes the mneofetch card)
 ├── sbin/           # init, getty, ...
 ├── etc/
-│   ├── inittab     # sysinit + dual-console shell
+│   ├── inittab     # sysinit + authenticated consoles
 │   ├── init.d/rcS  # mount fs → wait for logs to settle → clear → print the card
 │   ├── profile     # colored PS1, shortcut aliases
 │   └── ...
-├── boot/           # bzImage + initramfs.cpio.gz
+├── boot/           # bzImage + generated initramfs.cpio.gz
 ├── opt/ai/         # MiniMind2 inference engine + model + numpy/regex
 ├── assets/         # README screenshot
 ├── build.sh        # one-shot build script
