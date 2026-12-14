@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Build-time FreeType rasterizer. No font library is linked into the kernel.
- * font-gen NOTO_CJK.ttc DEJAVU_MONO.ttf DEJAVU_SANS.ttf src/ui.c [installer]
+ * font-gen NOTO_CJK.ttc DEJAVU_MONO.ttf DEJAVU_SANS.ttf SOURCE [installer]
  * 18px contains every supported Unicode scalar; 16/28px keep native UI metrics.
  * RLE bytes store a 4-bit coverage and a 1..16 pixel run. CJK mono reuses pixels.
  */
@@ -47,7 +47,7 @@ static int compare(const void *a, const void *b) {
         x->code != y->code ? (x->code > y->code ? 1 : -1) : 0;
 }
 int main(int argc, char **argv) {
-    if (argc != 5 && argc != 6) die("usage: font-gen NOTO_CJK.ttc DEJAVU_MONO.ttf DEJAVU_SANS.ttf src/ui.c [installer]");
+    if (argc != 5 && argc != 6) die("usage: font-gen NOTO_CJK.ttc DEJAVU_MONO.ttf DEJAVU_SANS.ttf SOURCE [installer]");
     int installer = argc == 6;
     if (installer && strcmp(argv[5], "installer")) die("Unknown mode");
     FT_Library library; FT_Face ui, mono, sans;
@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     FILE *source = fopen(argv[4], "rb");
     if (!source) die("Cannot read UI source");
     int ch;
-    while (!installer && (ch = fgetc(source)) != EOF) {
+    while ((ch = fgetc(source)) != EOF) {
         unsigned c = (unsigned)ch, n = 0;
         if (c >= 0xf0) { c &= 7; n = 3; }
         else if (c >= 0xe0) { c &= 15; n = 2; }
@@ -70,12 +70,16 @@ int main(int argc, char **argv) {
     const unsigned sizes[] = {16, 18, 28};
     for (unsigned s = 0; s < 3; s++) {
         unsigned size = sizes[s];
+        if (installer && size == 16) continue;
         if (FT_Set_Pixel_Sizes(ui, 0, size) || FT_Set_Pixel_Sizes(sans, 0, size)) die("Font size");
         for (unsigned c = 32; c < sizeof characters; c++) {
             if ((size != 18 || installer) && !characters[c]) continue;
             if (c >= 0xd800 && c <= 0xdfff) continue;
             FT_Face face = FT_Get_Char_Index(ui,c) ? ui : sans;
-            if (!FT_Get_Char_Index(face,c)) continue;
+            if (!FT_Get_Char_Index(face,c)) {
+                if (installer) die("Missing installer glyph");
+                continue;
+            }
             if (size == 18) { base_index[c] = count + 1; coverage++; }
             append(raster(face, c, size));
         }

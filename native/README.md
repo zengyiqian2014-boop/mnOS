@@ -9,6 +9,14 @@ native builder. The host kernel on both targets comes from this directory.
 The standalone images contain the mnOS GUI and native applications. Linux
 software requires the separate guest-enabled build described below.
 
+Press `L` on the disk selection screen to switch the installer between English
+and Simplified Chinese for this session. Use `R` to rescan. Check the disk
+number, capacity and connection on both screens. **Typing `ERASE` and pressing
+Enter deletes every partition on that disk.** Escape cancels at the confirmation
+screen. The installer checks the same device path, media ID and sector count
+before writing. Keep the drive attached. Some devices cannot reliably report
+replacement media. The UEFI header displays the boot policy for this launch.
+
 Native 0.11 includes the original C RV64GC/Sv39 machine and a real Linux
 guest with APT, Firefox ESR and an X11 application center: build with `GUEST=1` after
 `guest/build.sh` and `bash guest/build-debian.sh`. This executes Linux
@@ -289,6 +297,11 @@ Host tests run ASan/UBSan against font layout, allocation, large files, B-tree
 splits, snapshots, ENOSPC rollback, damaged data/metadata, torn writes and reordered
 write caches. VM tests install to a fresh disk, boot without the ISO, exercise
 the editor and account boundaries, and verify saved files/settings after reboot.
+For a removable-media regression, run `MNOS_TEST_USB_INSTALL=1 bash tests/desktop_ci.sh`
+in the same build environment. Only a temporary USB mass-storage image receives
+a boot index. The signed-media tests exercise both optical and USB installation.
+Use `make installer-storage-test` to check discovery, media changes, all installer
+glyphs and the minimum 800×600 layout on a build host.
 The same gate runs process isolation, native file ABI and ARM console regressions.
 See [desktop validation and limits](DESKTOP.md). Historical Python diagnostics
 remain for old BIOS/Linux releases. The optional UEFI test uses the distribution
@@ -304,7 +317,7 @@ full ISOs. Normal builds use the checked-in font atlas. After editing UI text:
 cd native
 cc -std=c11 -O2 tools/font.c $(pkg-config --cflags --libs freetype2) -o build/font-gen
 build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf src/ui.c > assets/font.c
-build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf src/ui.c installer > assets/installer-font.c
+build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf installer/main.c installer > assets/installer-font.c
 cc -std=c11 -O2 tools/icons.c -lm -o build/icon-gen
 build/icon-gen > assets/icons.c
 ```

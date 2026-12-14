@@ -71,7 +71,7 @@ for medium in install usb-install; do
     sbverify --cert "$cert" "$tmp/$medium.efi"
     echo "NATIVE VERIFIED PAYLOAD PASS $arch $medium installed boot file matches the signed original"
 done
-cp "$tmp/usb-installer.ppm" "$tmp/usb-desktop.ppm" "$out/"
+cp "$tmp"/usb-{installer,installer-zh,review-zh,desktop}.ppm "$out/"
 rm -rf -- "${tmp:?}/usb-install"
 run "$tmp/foreign.fd" installer-rejected
 run "$tmp/foreign.fd" system-rejected

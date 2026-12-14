@@ -95,6 +95,8 @@ installer-storage-test:
 	mkdir -p build
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinstaller tests/installer_storage.c installer/storage.c -o build/installer-storage-test
 	./build/installer-storage-test
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude tests/installer_ui.c src/text.c assets/installer-font.c -o build/installer-ui-test
+	./build/installer-ui-test
 
 host-tests: uvc-tests memory-tests installer-storage-test build/host/monocypher.o
 	mkdir -p build

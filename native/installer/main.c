@@ -16,13 +16,18 @@ static struct services *bs;
 static void *self;
 static struct storage storage;
 static struct target targets[16];
-enum { VISIBLE_ROWS = 4 };
+enum { VISIBLE_ROWS = 4, ROW_TOP = 168, ROW_STEP = 52, ROW_HEIGHT = 46 };
 static bool too_long;
 static unsigned count, chosen, stage, percent;
 static struct gop *video;
 static uint32_t *pixels;
 static unsigned width, height, pitch, format;
-static char confirm[6], message[100];
+static char confirm[6];
+static const char *message;
+static bool chinese;
+static const char *tr(const char *en, const char *zh) {
+    return chinese ? zh : en;
+}
 static unsigned used;
 static uint8_t bounce[65536] __attribute__((aligned(4096)));
 static bool failed;
@@ -73,8 +78,9 @@ static unsigned first_row(void) {
  * and MMIO address. The same text identifies the disk on both screens. */
 static void disk_label(char line[100], unsigned index) {
     const struct target *t = &targets[index];
-    memcpy(line, "Disk ", 5);
-    decimal(line + 5, index + 1);
+    const char *label = tr("Disk ", "磁盘 ");
+    memcpy(line, label, strlen(label));
+    decimal(line + strlen(label), index + 1);
     size_t pos = strlen(line);
     memcpy(line + pos, "   /   ", 7);
     decimal(line + pos + 7, t->sectors / 2048);
@@ -97,8 +103,9 @@ static void disk_label(char line[100], unsigned index) {
             line[pos] = 0;
         }
     } else {
-        const char *channel = t->location >= 2 ? "IDE secondary " : "IDE primary ";
-        const char *unit = t->location & 1 ? "slave" : "master";
+        const char *channel = t->location >= 2 ? tr("IDE secondary ", "IDE 次通道 ") :
+                                                tr("IDE primary ", "IDE 主通道 ");
+        const char *unit = t->location & 1 ? tr("slave", "从盘") : tr("master", "主盘");
         memcpy(line + pos, channel, strlen(channel));
         memcpy(line + pos + strlen(channel), unit, strlen(unit) + 1);
     }
@@ -106,9 +113,10 @@ static void disk_label(char line[100], unsigned index) {
 static void log_message(const char *s) {
     uint16_t out[256];
     unsigned i = 0;
-    while (s[i] && i < 252) {
-        out[i] = (uint8_t)s[i];
-        i++;
+    size_t n = strlen(s), p = 0;
+    while (p < n && i < 252) {
+        uint32_t c = font_decode(s, n, &p);
+        out[i++] = c <= 0xffff ? (uint16_t)c : 0xfffd;
     }
     out[i++] = '\r';
     out[i++] = '\n';
@@ -153,73 +161,119 @@ static void text(int x, int y, const char *s, unsigned size, uint32_t c) {
         advance += g->advance;
     }
 }
+static void centered(int x, int y, int span, const char *s, uint32_t c) {
+    text(x + (span - text_width(s, 18)) / 2, y, s, 18, c);
+}
+static void disk_row(int x, int y, unsigned index, bool selected) {
+    /* The stripe and the filled indicator convey selection without relying
+     * on color alone. The label comes from the reviewed disk snapshot. */
+    uint32_t key = selected ? 0x7fe3c6 : 0x71899c;
+    rect(x, y, 760, ROW_HEIGHT, selected ? 0x183d40 : 0x152633);
+    if (selected) rect(x, y, 4, ROW_HEIGHT, key);
+    rect(x + 18, y + 14, 25, 18, key);
+    rect(x + 20, y + 16, 21, 9, 0x10202c);
+    rect(x + 36, y + 27, 4, 3, 0x10202c);
+    char label[100];
+    disk_label(label, index);
+    text(x + 60, y + 10, label, 18, selected ? 0xf0fffa : 0xc3d4e3);
+    if (selected) {
+        rect(x + 724, y + 16, 14, 14, key);
+        rect(x + 727, y + 19, 8, 8, 0x183d40);
+        rect(x + 729, y + 21, 4, 4, key);
+    }
+}
 static void draw(void) {
-    rect(0, 0, width, height, 0x101d29);
+    if (!pixels)
+        return;
+    const uint32_t ink = 0xeff6fc, dim = 0xb1c3d1, mint = 0x86e8cb, warn = 0xffc994;
+    rect(0, 0, width, height, 0x0b1722);
     int x = (int)width / 2 - 380, y = (int)height / 2 - 290;
-    text(x, y, "mnOS / INSTALL", 18, 0x83d5bc);
-    text(x, y + 43, "Your own native desktop.", 28, 0xe2ebf0);
-#ifdef __aarch64__
-    text(x, y + 99, "ARM64  /  UEFI  /  Original kernel + desktop", 18, 0x9aacba);
-#else
-    text(x, y + 99, "AMD64  /  UEFI  /  Original kernel + desktop", 18, 0x9aacba);
-#endif
+    rect(x, y + 12, 5, 16, mint);
+    rect(x + 9, y + 6, 5, 22, mint);
+    rect(x + 18, y + 12, 5, 16, mint);
+    text(x + 36, y + 4, storage.arm64 ? "mnOS   /   ARM64" : "mnOS   /   AMD64", 18, ink);
+    const char *trust = mnos_efi_verified ?
+        tr("Secure Boot enforced", "安全启动已强制启用") :
+        tr("Standard image   /   Boot unverified", "普通镜像   /   未验证启动签名");
+    int right = x + (stage == 0 ? 612 : 760);
+    text(right - text_width(trust, 18), y + 4, trust, 18, mnos_efi_verified ? mint : warn);
+    rect(x, y + 49, 760, 1, 0x2e4150);
+    rect(x, y + 519, 760, 1, 0x2e4150);
     if (stage == 0) {
-        text(x, y + 155, "Choose the target disk", 18, 0xe2ebf0);
-        unsigned first = first_row();
-        for (unsigned i = first; i < count && i < first + VISIBLE_ROWS; i++) {
-            int yy = y + 198 + (int)(i - first) * 46;
-            rect(x, yy, 760, 40, i == chosen ? 0x31544d : 0x1f303e);
-            char line[100];
-            disk_label(line, i);
-            text(x + 12, yy + 3, line, 18, 0xe2ebf0);
-        }
-        if (!count) {
-            text(x, y + 210, "No supported writable disk found.", 18, 0xe9bb73);
-            text(x, y + 256, storage.arm64 ? "Use a VirtIO MMIO disk with 512-byte sectors."
-                                           : "Use a legacy IDE disk with 512-byte sectors.", 18, 0xe2ebf0);
-            char minimum[64] = "Minimum size  ";
-            decimal(minimum + 14, (storage.minimum + 2047) / 2048);
-            memcpy(minimum + strlen(minimum), " MiB", 5);
-            text(x, y + 302, minimum, 18, 0xe2ebf0);
+        rect(x + 632, y, 128, 36, 0x1b3041);
+        centered(x + 632, y + 5, 128, tr("L   中文", "L   English"), mint);
+        text(x, y + 72, tr("Install mnOS", "安装 mnOS"), 28, ink);
+        text(x, y + 119, tr("Choose the disk for the native kernel and desktop.",
+                             "选择要安装自研内核和桌面的磁盘。"), 18, dim);
+        if (count) {
+            unsigned first = first_row();
+            for (unsigned i = first; i < count && i < first + VISIBLE_ROWS; i++)
+                disk_row(x, y + ROW_TOP + (int)(i - first) * ROW_STEP, i, i == chosen);
+            rect(x + 524, y + 402, 236, 46, mint);
+            centered(x + 524, y + 412, 236, tr("Enter   Review disk", "Enter   核对磁盘"), 0x0b2623);
+            text(x, y + 410, tr("Up / Down   Select disk", "上 / 下方向键   选择磁盘"), 18, ink);
+            if (count > VISIBLE_ROWS) {
+                char number[16];
+                decimal(number, chosen + 1);
+                memcpy(number + strlen(number), " / ", 4);
+                decimal(number + strlen(number), count);
+                text(x + 328, y + 410, number, 18, mint);
+            }
+            text(x, y + 469, tr("You will be asked to confirm before anything is written.",
+                                 "确认之前不会写入磁盘。请先备份需要保留的文件。"), 18, dim);
         } else {
-            rect(x, y + 402, 230, 36, 0x31544d);
-            text(x + 15, y + 404, "Review target", 18, 0xe2ebf0);
-            text(x + 260, y + 404, "Up / Down select    Enter review", 18, 0x9aacba);
+            text(x, y + 205, tr("No supported writable disk detected.", "未找到支持的可写磁盘。"), 18, warn);
+            text(x, y + 251, storage.arm64 ?
+                 tr("Use a VirtIO MMIO disk with 512-byte sectors.", "请选择扇区大小为 512 字节的 VirtIO MMIO 磁盘。") :
+                 tr("Use an IDE disk in compatibility mode with 512-byte sectors.",
+                    "请选择兼容模式的 IDE 磁盘，扇区大小须为 512 字节。"), 18, dim);
+            char minimum[64];
+            const char *prefix = tr("Minimum capacity   ", "最低容量   ");
+            memcpy(minimum, prefix, strlen(prefix));
+            decimal(minimum + strlen(prefix), (storage.minimum + 2047) / 2048);
+            memcpy(minimum + strlen(minimum), " MiB", 5);
+            text(x, y + 297, minimum, 18, dim);
         }
-        text(x, y + 453, "R rescan disks    B try without installing", 18, 0x83d5bc);
-        text(x, y + 495, "A confirmation is required before any disk is changed.", 18, 0x9aacba);
+        text(x, y + 541, tr("R   Rescan disks", "R   重新检测磁盘"), 18, mint);
+        text(x + 246, y + 541, tr("B   Try mnOS without installing", "B   试用 mnOS，暂不安装"), 18, mint);
     } else if (stage == 1) {
-        text(x, y + 165, "Erase the selected disk and install mnOS?", 28, 0xe9bb73);
-        char label[100];
-        disk_label(label, chosen);
-        text(x, y + 222, label, 18, 0xe2ebf0);
-        text(x, y + 265, "All data on this disk will be removed. Other disks stay untouched.", 18,
-             0xe2ebf0);
-        rect(x, y + 317, 760, 54, 0x1f303e);
-        text(x + 15, y + 326, too_long ? "Invalid entry. Press Backspace to clear." :
-             used ? confirm : "Type ERASE to confirm", 18, too_long ? 0xe9bb73 : 0x83d5bc);
-        text(x, y + 402, "Enter confirm    Esc go back", 18, 0x9aacba);
+        text(x, y + 72, tr("Erase this disk and install mnOS?", "确认抹掉此磁盘并安装 mnOS？"), 28, ink);
+        text(x, y + 119, tr("All partitions and files on this disk will be lost.",
+                             "此磁盘上的所有分区和文件都将被删除，无法撤销。"), 18, warn);
+        disk_row(x, y + ROW_TOP, chosen, true);
+        text(x, y + 259, tr("Check the capacity and connection. Type ERASE in uppercase to continue.",
+                             "请核对磁盘容量和接口。确定后，输入大写英文 ERASE。"), 18, ink);
+        rect(x, y + 307, 760, 56, 0x1b3041);
+        rect(x, y + 361, 760, 2, too_long ? warn : mint);
+        text(x + 16, y + 322, too_long ? tr("Invalid input. Press Backspace to clear.",
+             "输入无效，请按退格键清空。") : used ? confirm : tr("Type ERASE", "输入 ERASE"),
+             18, too_long ? warn : used ? ink : dim);
+        text(x, y + 405, tr("Enter   Erase and install", "Enter   抹掉磁盘并安装"), 18, warn);
+        text(x, y + 541, tr("Esc   Cancel without writing", "Esc   取消，不写入磁盘"), 18, mint);
     } else if (stage == 2) {
-        text(x, y + 185, "Installing native mnOS", 28, 0xe2ebf0);
-        text(x, y + 248, "Writing boot files and creating the persistent file system...", 18,
-             0x9aacba);
-        rect(x, y + 320, 760, 8, 0x2b4050);
-        rect(x, y + 320, 760 * (int)percent / 100, 8, 0x83d5bc);
+        text(x, y + 72, tr("Installing mnOS", "正在安装 mnOS"), 28, ink);
+        text(x, y + 119, tr("Keep the installation media and target disk connected.",
+                             "请保持安装介质和目标磁盘连接。"), 18, dim);
+        disk_row(x, y + ROW_TOP, chosen, true);
+        rect(x, y + 301, 760, 7, 0x2b4050);
+        rect(x, y + 301, 760 * (int)percent / 100, 7, mint);
         char number[32];
         decimal(number, percent);
-        text(x, y + 350, number, 28, 0xe2ebf0);
+        memcpy(number + strlen(number), "%", 2);
+        text(x, y + 334, number, 28, ink);
     } else {
-        text(x, y + 185, failed ? "Installation stopped" : "Installation complete", 28,
-             failed ? 0xefb4ab : 0x83d5bc);
-        text(x, y + 247, message, 18, 0xe2ebf0);
+        text(x, y + 72, failed ? tr("Installation stopped", "安装已停止") :
+             tr("Installation complete", "安装完成"), 28, failed ? warn : mint);
+        text(x, y + 142, message, 18, ink);
         if (!failed) {
-            text(x, y + 302, "Eject this ISO, then restart from the installed disk.", 18, 0xe2ebf0);
-            text(x, y + 348, "First boot: create passwords, then choose optional 2FA.", 18,
-                 0x9aacba);
+            text(x, y + 224, tr("Remove the installation media and restart from the installed disk.",
+                                 "移除安装介质，然后从目标磁盘重新启动。"), 18, ink);
+            text(x, y + 268, tr("Create your passwords on the first boot.",
+                                 "首次启动时请设置账户密码。"), 18, dim);
         }
-        text(x, y + 422, "R restart    Esc return to disk selection", 18, 0x83d5bc);
+        text(x, y + 541, tr("R   Restart       Esc   Return to disk selection",
+                             "R   重新启动       Esc   返回磁盘选择"), 18, mint);
     }
-    text(x, y + 558, "mnOS Native Edition   /   Original host kernel and desktop", 18, 0x617f91);
     if (mouse_visible)
         for (int n = 0; n < 15; n++)
             rect(mouse_x, mouse_y + n, n / 2 + 1, 1, 0xe2ebf0);
@@ -284,8 +338,8 @@ static void install(void) {
     if (!storage_confirm(&storage, b, bounce)) {
         failed = true;
         stage = 3;
-        memcpy(message, "Disk changed or unavailable. Esc to rescan.",
-               sizeof "Disk changed or unavailable. Esc to rescan.");
+        message = tr("Disk changed or unavailable. No data was written. Press Esc to rescan.",
+                     "磁盘已更换或无法读取。未写入数据。请按 Esc 重新检测。");
         log_message("INSTALL STOP: disk changed or unavailable. No disk writes.");
         draw();
         return;
@@ -350,9 +404,9 @@ static void install(void) {
             mnfs_close(&check);
     }
     failed = !ok;
-    const char *result = ok ? "Boot files and persistent storage verified."
-                            : "Disk write or verification failed. Do not use this installation.";
-    memcpy(message, result, strlen(result) + 1);
+    message = ok ? tr("Boot files and storage verified.", "启动文件和文件系统已校验。") :
+                   tr("Disk write or verification failed. Do not use this installation.",
+                      "磁盘写入或校验失败。请勿使用本次安装的系统。");
     percent = 100;
     stage = 3;
     log_message(ok ? "INSTALL PASS: GPT, FAT32 boot payload readback and MNFS mount verified."
@@ -367,8 +421,8 @@ static void start_desktop(void) {
         start(image, NULL, NULL)) {
         failed = true;
         stage = 3;
-        memcpy(message, "Native boot failed. Check firmware and device compatibility.",
-               sizeof "Native boot failed. Check firmware and device compatibility.");
+        message = tr("Native boot failed. Check firmware and device compatibility.",
+                     "自研内核启动失败。请检查固件和设备兼容性。");
         draw();
     }
 }
@@ -466,14 +520,23 @@ status efi_main(void *image, struct system_table *s) {
             mouse_visible = true;
             int x = (int)width / 2 - 380, y = (int)height / 2 - 290;
             if (down && !mouse_down && stage == 0 && mouse_x >= x && mouse_x < x + 760) {
-                if (mouse_y >= y + 198 && mouse_y < y + 198 + 46 * VISIBLE_ROWS) {
-                    unsigned delta = (unsigned)(mouse_y - y - 198);
-                    unsigned row = first_row() + delta / 46;
-                    if (row < count && delta % 46 < 40)
+                int px = mouse_x - x, py = mouse_y - y;
+                char action = 0;
+                if (py >= ROW_TOP && py < ROW_TOP + ROW_STEP * VISIBLE_ROWS) {
+                    unsigned delta = (unsigned)(py - ROW_TOP);
+                    unsigned row = first_row() + delta / ROW_STEP;
+                    if (row < count && delta % ROW_STEP < ROW_HEIGHT)
                         chosen = row;
-                }
-                if (mouse_x < x + 230 && mouse_y >= y + 402 && mouse_y < y + 438 && count) {
-                    k.unicode = '\r';
+                } else if (px >= 524 && py >= 402 && py < 448 && count)
+                    action = '\r';
+                else if (px >= 632 && py >= 0 && py < 36)
+                    action = 'l';
+                else if (py >= 535 && py < 574 && px < 190)
+                    action = 'r';
+                else if (py >= 535 && py < 574 && px >= 246 && px < 570)
+                    action = 'b';
+                if (action) {
+                    k = (struct key){0, (uint16_t)action};
                     key_ready = true;
                 }
             }
@@ -491,7 +554,10 @@ status efi_main(void *image, struct system_table *s) {
                 chosen--;
             else if (k.scan == 2 && chosen + 1 < count)
                 chosen++;
-            else if (c == 'r' || c == 'R')
+            else if (c == 'l' || c == 'L') {
+                chinese = !chinese;
+                log_message(chinese ? "INSTALL LANGUAGE zh-CN" : "INSTALL LANGUAGE en");
+            } else if (c == 'r' || c == 'R')
                 discover();
             else if (c == 'b' || c == 'B')
                 start_desktop();
@@ -500,6 +566,9 @@ status efi_main(void *image, struct system_table *s) {
                 too_long = false;
                 used = 0;
                 confirm[0] = 0;
+                char target[100];
+                disk_label(target, chosen);
+                log_message(target);
                 log_message("INSTALL CONFIRM: type ERASE then Enter. Esc cancels without writing.");
             }
         } else if (stage == 1) {

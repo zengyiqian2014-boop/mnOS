@@ -32,9 +32,13 @@ int main(int argc, char **argv) {
                 vm.wait("INSTALLER READY");
                 if (usb) {
                     vm.screenshot(base / "usb-installer.ppm");
+                    vm.wait("INSTALL LANGUAGE zh-CN", vm.send("l"));
+                    vm.screenshot(base / "usb-installer-zh.ppm");
                     vm.wait("INSTALL CONFIRM", vm.send("\r"));
+                    vm.screenshot(base / "usb-review-zh.ppm");
                     vm.wait("INSTALL REFUSED", vm.send("ERASEX\r"), 15);
                     vm.wait("INSTALL CANCELLED", vm.send("\033"));
+                    vm.wait("INSTALL LANGUAGE en", vm.send("l"));
                     vm.wait("INSTALLER READY", vm.send("r"));
                 }
                 vm.wait("INSTALL CONFIRM", vm.send("\r"));
