@@ -22,12 +22,22 @@ void *guest_memory_page(void *context, uint64_t offset) {
     }
 }
 static void clear_page(struct guest_memory *m, uint64_t p, unsigned level) {
-    uint64_t *table = m->pointer(p);
-    if (level) for (unsigned i = 0; i < 512; ++i)
-        if (table[i]) clear_page(m, table[i], level - 1);
-    /* Do not leave guest data in the host page allocator or across accounts. */
-    volatile unsigned char *wipe = (volatile unsigned char *)table;
-    for (unsigned i = 0; i < 4096; ++i) wipe[i] = 0;
+    void *page = m->pointer(p);
+    if (level) {
+        const uint64_t *table = page;
+        for (unsigned i = 0; i < 512; ++i)
+            if (table[i]) clear_page(m, table[i], level - 1);
+    }
+    /* Wipe before release, including on a partial allocation. Host physical
+     * pages are aligned. A byte-backed leaf can require smaller stores. */
+    typedef uint64_t wipe_word __attribute__((__may_alias__));
+    if ((uintptr_t)page % _Alignof(wipe_word) == 0) {
+        volatile wipe_word *wipe = page;
+        for (unsigned i = 0; i < 4096 / sizeof *wipe; ++i) wipe[i] = 0;
+    } else {
+        volatile unsigned char *wipe = page;
+        for (unsigned i = 0; i < 4096; ++i) wipe[i] = 0;
+    }
     m->release(p); --m->pages;
 }
 void guest_memory_clear(struct guest_memory *m) {

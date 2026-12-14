@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "guest_memory.h"
+#include "guest_devices.h"
 #include <string.h>
+_Static_assert(GUEST_DTB+GUEST_DTB_SIZE<=GUEST_FB-GUEST_BASE,"DTB overlaps framebuffer");
+_Static_assert(GUEST_FB-GUEST_BASE+GUEST_WIDTH*GUEST_HEIGHT*4<=GUEST_MIN_RAM,"framebuffer outside RAM");
 static uint32_t be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
@@ -10,7 +13,7 @@ static void put64(uint8_t *p, uint64_t n) {
 bool guest_dtb_memory(void *blob, size_t length, uint64_t bytes) {
     uint8_t *b = blob;
     if (length < 40 || be32(b) != 0xd00dfeed || be32(b + 4) > length ||
-        bytes < 65536 || bytes > (UINT64_C(1) << 39) || (bytes & 4095)) return false;
+        bytes < GUEST_MIN_RAM || bytes > (UINT64_C(1) << 39) || (bytes & 4095)) return false;
     size_t total = be32(b + 4), pos = be32(b + 8), strings = be32(b + 12);
     size_t ss = be32(b + 32), st = be32(b + 36);
     if (pos < 40 || strings < 40 || pos > total || st > total - pos || strings > total || ss > total - strings)

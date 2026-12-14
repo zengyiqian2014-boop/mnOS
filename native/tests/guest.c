@@ -6,7 +6,7 @@
 #include <stdio.h>
 static void put64(unsigned char *p,uint64_t n){for(unsigned i=0;i<8;i++)p[i]=(unsigned char)(n>>(i*8));}
 static void ins(struct guest *g,uint32_t n){unsigned char b[4];for(unsigned i=0;i<4;i++)b[i]=(unsigned char)(n>>(i*8));assert(guest_copy(g,g->pc,b,4));}
-static void reset(struct guest *g,unsigned char *ram){memset(ram,0,GUEST_RAM);guest_init(g,ram,GUEST_RAM);}
+static void reset(struct guest *g,unsigned char *ram){memset(ram,0,GUEST_BOOT_WINDOW);guest_init(g,ram,GUEST_BOOT_WINDOW);}
 static void permission_map(struct guest *g,unsigned char *ram,unsigned code,unsigned data) {
     reset(g,ram);
     put64(ram,((GUEST_BASE+4096)>>12)<<10|1);
@@ -18,8 +18,8 @@ static void permission_map(struct guest *g,unsigned char *ram,unsigned code,unsi
     g->satp=(UINT64_C(8)<<60)|(GUEST_BASE>>12);g->pc=0x400000;
 }
 int main(void) {
-    unsigned char *ram=malloc(GUEST_RAM+32);assert(ram);struct guest g;
-    memset(ram+GUEST_RAM,0xa5,32);
+    unsigned char *ram=malloc(GUEST_BOOT_WINDOW+32);assert(ram);struct guest g;
+    memset(ram+GUEST_BOOT_WINDOW,0xa5,32);
     reset(&g,ram);ins(&g,0xfff00093);guest_run(&g,1);assert(g.x[1]==UINT64_MAX);
     ins(&g,0x00100113);guest_run(&g,1);assert(g.x[2]==1);
     ins(&g,0x0220c1b3);guest_run(&g,1);assert(g.x[3]==UINT64_MAX); /* div -1/1 */
@@ -32,9 +32,9 @@ int main(void) {
     ins(&g,0x0505);guest_run(&g,1);assert(g.x[10]==1);
     g.pc=changed_pc;ins(&g,0x0509);guest_run(&g,1);assert(g.x[10]==3);
     g.pc=changed_pc;ins(&g,0x0505);guest_run(&g,1);assert(g.x[10]==4);
-    reset(&g,ram);g.x[1]=GUEST_BASE+GUEST_RAM;ins(&g,0x0000b023);guest_run(&g,1);
-    assert(g.stopped==2&&g.cause==7&&g.tval==GUEST_BASE+GUEST_RAM);
-    for(unsigned i=0;i<32;i++)assert(ram[GUEST_RAM+i]==0xa5);
+    reset(&g,ram);g.x[1]=GUEST_BASE+GUEST_BOOT_WINDOW;ins(&g,0x0000b023);guest_run(&g,1);
+    assert(g.stopped==2&&g.cause==7&&g.tval==GUEST_BASE+GUEST_BOOT_WINDOW);
+    for(unsigned i=0;i<32;i++)assert(ram[GUEST_BOOT_WINDOW+i]==0xa5);
     reset(&g,ram);g.x[1]=GUEST_BASE+1;ins(&g,0x0000b103);guest_run(&g,1);assert(g.cause==4);
     reset(&g,ram);g.privilege=0;ins(&g,0x18002173);guest_run(&g,1);assert(g.cause==2); /* U-mode satp read */
     reset(&g,ram);g.privilege=0;ins(&g,0xc0102773);guest_run(&g,1);assert(g.x[14]==g.time&&!g.stopped); /* vDSO rdtime */
@@ -62,6 +62,30 @@ int main(void) {
     guest_flush(&g);g.pc=0x400000;guest_run(&g,1);assert(g.x[10]==7);
     put64(ram+8192,0x13);guest_flush(&g);g.pc=0x400000;guest_run(&g,1);
     assert(g.cause==12&&g.tval==0x400000);
+    /* Fetch a pair without assuming that the upper halfword belongs to a
+     * compressed instruction, or that a following page is mapped at all. */
+    permission_map(&g,ram,0x1b,0);g.privilege=0;g.pc=0x400ffc;
+    const unsigned char last_pair[]={0x85,0x00,0xfd,0x10}; /* c.addi x1,1 and c.addi x1,-1 */
+    assert(guest_copy(&g,GUEST_BASE+GUEST_LOAD+4092,last_pair,sizeof last_pair));
+    guest_run(&g,1);assert(g.x[1]==1&&g.pc==0x400ffe&&!g.stopped);
+    guest_run(&g,1);assert(!g.x[1]&&g.pc==0x401000&&!g.stopped);
+    guest_run(&g,1);assert(g.cause==12&&g.tval==0x401000);
+    /* A bare guest may expose a partial final page. End the ASan allocation
+     * at the exact end of RAM and vary the host pointer alignment as well. */
+    for(unsigned skew=0;skew<4;skew++)for(unsigned len=2;len<=4;len++){
+        uint8_t *block=malloc(len+skew);assert(block);
+        uint8_t *short_ram=block+skew;
+        for(unsigned wide=0;wide<=1;wide++){
+            guest_init(&g,short_ram,len);g.pc=GUEST_BASE;
+            const uint8_t wide_ins[]={0x93,0x00,0x50,0x00}; /* addi x1,x0,5 */
+            memcpy(short_ram,wide?wide_ins:last_pair,len);
+            guest_run(&g,1);
+            if(!wide)assert(!g.stopped&&g.x[1]==1&&g.pc==GUEST_BASE+2);
+            else if(len<4)assert(g.cause==1&&g.tval==GUEST_BASE+2&&!g.x[1]);
+            else assert(!g.stopped&&g.x[1]==5&&g.pc==GUEST_BASE+4);
+        }
+        free(block);
+    }
     /* A cached first half of a straddling instruction cannot bypass execute
      * permission on the second page or assume physically adjacent pages. */
     for(unsigned executable=0;executable<2;executable++) {
@@ -99,7 +123,7 @@ int main(void) {
         uint64_t mask=width==3?UINT64_MAX:(UINT64_C(1)<<(8*n))-1;
         assert(!g.stopped&&g.x[12]==(g.x[11]&mask));
     }
-    memset(ram+GUEST_RAM,0xa5,32);
+    memset(ram+GUEST_BOOT_WINDOW,0xa5,32);
     /* Revoke SUM/MXR or change privilege without flushing the warm TLB. */
     permission_map(&g,ram,0x0b,0x13);g.status=1u<<18;
     guest_run(&g,1);assert(g.x[10]==0x12345678);
@@ -155,9 +179,9 @@ int main(void) {
     /* Deterministic malformed instructions stay inside the checked machine. */
     uint32_t r=0x496e7374;
     for(unsigned k=0;k<10000;k++) {
-        guest_init(&g,ram,GUEST_RAM);r=r*1664525u+1013904223u;ins(&g,r);
-        g.x[1]=UINT64_MAX;g.x[2]=GUEST_BASE+GUEST_RAM-1;guest_run(&g,4);
-        for(unsigned i=0;i<32;i++)assert(ram[GUEST_RAM+i]==0xa5);
+        guest_init(&g,ram,GUEST_BOOT_WINDOW);r=r*1664525u+1013904223u;ins(&g,r);
+        g.x[1]=UINT64_MAX;g.x[2]=GUEST_BASE+GUEST_BOOT_WINDOW-1;guest_run(&g,4);
+        for(unsigned i=0;i<32;i++)assert(ram[GUEST_BOOT_WINDOW+i]==0xa5);
     }
     free(ram);puts("GUEST CORE PASS: arithmetic, C decode, bounds, misalignment, U/S permissions, checked instruction pages, Sv39 RX, timer and malformed instructions");
 }

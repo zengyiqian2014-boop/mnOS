@@ -8,12 +8,17 @@
  * host pointers. Optional SBI devices expose bounded private storage, Ethernet,
  * input and entropy; guest syscalls and DMA never run on the host directly. */
 #define GUEST_BASE UINT64_C(0x80000000)
-#define GUEST_RAM (64u * 1024u * 1024u)
+/* The boot ABI fixes the DTB below the framebuffer. The RAM limit is chosen
+ * at startup and must also include the display and its reserved region. */
+#define GUEST_BOOT_WINDOW (64u * 1024u * 1024u)
+#define GUEST_MIN_MIB 128u
+#define GUEST_MIN_RAM (GUEST_MIN_MIB * 1024u * 1024u)
 #define GUEST_LOAD (2u * 1024u * 1024u)
-#define GUEST_DTB (GUEST_RAM - 65536u)
+#define GUEST_DTB_SIZE 65536u
+#define GUEST_DTB (GUEST_BOOT_WINDOW - GUEST_DTB_SIZE)
 struct guest_tlb { uint64_t tag, physical; uint8_t *pointer; unsigned valid; };
 struct guest_code_page {
-    uint64_t virtual_page, physical_page, satp;
+    uint64_t virtual_page, satp;
     uint8_t *pointer;
     unsigned privilege;
 };

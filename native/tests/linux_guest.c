@@ -26,6 +26,7 @@ static unsigned forced_warnings;
 static struct cpu host_cpu;
 struct cpu *cpu_this(void){return &host_cpu;}
 static bool idle_next, exhaust_host;
+static struct guest *active_guest;
 
 bool auth_logged_in(void){return signed_in;}
 bool auth_admin(void){return false;}
@@ -70,6 +71,7 @@ bool guest_copy(struct guest *g,uint64_t p,const void *s,size_t n){
     while(n){size_t size=4096-(size_t)(offset&4095);if(size>n)size=n;uint8_t *page=g->ram_page(g->ram_context,offset);if(!page)return false;memcpy(page+(offset&4095),source,size);source+=size;offset+=size;n-=size;}return true;
 }
 void guest_run(struct guest *g,unsigned budget){
+    active_guest=g;
     assert(budget&&!g->ram&&g->ram_page&&g->ram_size>=128u*1024u*1024u);runs++;g->retired+=budget;
     g->waiting=0;
     if(exhaust_host){exhaust_host=false;assert(!g->ram_page(g->ram_context,100u*1024u*1024u));return;}
@@ -96,6 +98,36 @@ static void wiped(void){assert(!live_pages);for(unsigned i=0;i<1024;++i)assert(!
 static void request(void){
     assert(linux_guest_open("terminal",out));
     assert(linux_guest_prompting()&&!linux_guest_enabled());
+}
+static void emit(const char *s){
+    assert(active_guest&&active_guest->output);
+    while(*s)active_guest->output(active_guest->opaque,(unsigned char)*s++);
+}
+static void terminal_rows(void){
+    char line[48];
+    emit("\n");
+    for(unsigned i=0;i<512;i++){
+        snprintf(line,sizeof line,"包 %03u\r\n",i);
+        emit(line);
+    }
+    assert(linux_guest_lines()==128);
+    for(unsigned i=0;i<127;i++){
+        snprintf(line,sizeof line,"包 %03u",385+i);
+        assert(!strcmp(linux_guest_line(i),line));
+    }
+    assert(!*linux_guest_line(127)&&!*linux_guest_line(128)&&!*linux_guest_line(UINT32_MAX));
+    /* A two-cell character followed by backspace makes two cells available. */
+    for(unsigned i=0;i<70;i++)emit("x");
+    emit("中\b文");
+    assert(strlen(linux_guest_line(127))==73&&!strcmp(linux_guest_line(127)+70,"文"));
+    emit("Q\tZ\177");
+    assert(!strcmp(linux_guest_line(127),"Q       "));
+    emit("\r旧的进度信息 100%\r新的\r\n");
+    assert(!strcmp(linux_guest_line(126),"新的")&&!*linux_guest_line(127));
+    for(size_t i=strlen("新的");i<strlen("旧的进度信息 100%");i++)
+        assert(!linux_guest_line(126)[i]);
+    emit("private\xe4"); /* pending incomplete UTF-8 at the session boundary */
+    puts("GUEST CONSOLE PASS ordered ring, UTF-8 editing, tab, CRLF and wrapping");
 }
 int main(void){
     off();assert(!allocations&&!boots);
@@ -169,9 +201,16 @@ int main(void){
     host_cpu.clock_ticks+=PIT_HZ+1;linux_guest_tick();assert(runs>before);
 
     /* Allocations began with nonzero data; every free checks all 4096 bytes. */
-    linux_guest_command("linux pause",out);uid++;off();wiped();
+    terminal_rows();
+    const char *old_line=linux_guest_line(127);assert(!strcmp(old_line,"private"));
+    linux_guest_command("linux pause",out);uid++;
+    assert(!linux_guest_lines()&&!*linux_guest_line(127));
+    off();wiped();assert(!*old_line);
     request();assert(linux_guest_confirm(true,out));pump_guest();
-    linux_guest_command("linux pause",out);signed_in=false;off();wiped();signed_in=true;
+    assert(linux_guest_lines()==1&&!strcmp(linux_guest_line(0),"linux-guest# "));
+    linux_guest_command("linux pause",out);signed_in=false;
+    assert(!linux_guest_lines()&&!*linux_guest_line(0));
+    off();wiped();signed_in=true;
     request();assert(linux_guest_confirm(true,out));pump_guest();
     assert(linux_guest_open("processes",out));
     linux_guest_command("linux disable --force",out);off();wiped();

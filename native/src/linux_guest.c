@@ -20,7 +20,7 @@ static unsigned pointer_x,pointer_y;
 static struct guest_memory memory;
 static uint64_t requested_mib, active_mib;
 static uint32_t memory_owner=UINT32_MAX;
-static uint8_t dtb[65536];
+static uint8_t dtb[GUEST_DTB_SIZE];
 static bool running, paused, confirming, shell_ready;
 static bool shutting_down, restart_after_shutdown;
 static void (*shutdown_output)(const char *);
@@ -119,7 +119,7 @@ static bool storage_open(void (*out)(const char *)) {
     return true;
 }
 static char screen[128][321];
-static unsigned line_count=1,column,used,escape,utf_count,utf_need;
+static unsigned first_line,line_count=1,column,used,escape,utf_count,utf_need;
 static unsigned char utf[4];
 static unsigned char keys[256];
 static unsigned key_read,key_write;
@@ -129,16 +129,33 @@ static uint64_t guest_page_allocate(void) {
      * reserve at each allocation, not only when choosing its initial budget. */
     return pages_free() > (32u*1024u*1024u)/PAGE ? page_try_alloc() : 0;
 }
+static char *row_at(unsigned line) {
+    return screen[(first_line+line)%ARRAY_SIZE(screen)];
+}
 static void newline(void) {
-    if(line_count<128)line_count++;
-    else {for(unsigned i=1;i<128;i++)memcpy(screen[i-1],screen[i],sizeof screen[0]);}
-    memset(screen[line_count-1],0,sizeof screen[0]);column=used=0;
+    if(line_count<ARRAY_SIZE(screen))line_count++;
+    else first_line=(first_line+1)%ARRAY_SIZE(screen);
+    /* Reuse one row even for long apt output. Clear the previous tail too. */
+    memset(row_at(line_count-1),0,sizeof screen[0]);
+    column=used=0;
 }
 static void append(const unsigned char *s,unsigned n,unsigned cells) {
     if(column+cells>72||used+n>=sizeof screen[0])newline();
-    memcpy(screen[line_count-1]+used,s,n);used+=n;column+=cells;
-    screen[line_count-1][used]=0;
+    char *line=row_at(line_count-1);
+    /* A CR resets the cursor. Delay clearing until output actually replaces
+     * the line, preserving CRLF and erasing remnants of longer progress text. */
+    if(!used&&line[0])memset(line,0,sizeof screen[0]);
+    memcpy(line+used,s,n);used+=n;column+=cells;
+    line[used]=0;
 }
+/* Decode a complete sequence from the UART or the already-validated row. */
+static uint32_t codepoint(const unsigned char *bytes,unsigned n) {
+    if(n==1)return bytes[0];
+    uint32_t cp=bytes[0]&(n==2?31:n==3?15:7);
+    for(unsigned i=1;i<n;i++)cp=(cp<<6)|(bytes[i]&63);
+    return cp;
+}
+static unsigned cell_width(uint32_t cp){return cp>=0x1100?2:1;}
 static void output(void *unused,unsigned char c) {
     (void)unused;
     char text[2]={(char)c,0};log_write(text);
@@ -156,10 +173,9 @@ static void output(void *unused,unsigned char c) {
         if((c&0xc0)==0x80) {
             utf[utf_count++]=c;
             if(utf_count==utf_need) {
-                uint32_t cp=utf[0] & (utf_need==2?31:utf_need==3?15:7);
-                for(unsigned i=1;i<utf_need;i++)cp=(cp<<6)|(utf[i]&63);
+                uint32_t cp=codepoint(utf,utf_need);
                 bool valid=(utf_need!=2||cp>=128)&&(utf_need!=3||cp>=2048)&&(utf_need!=4||cp>=65536)&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff);
-                if(valid)append(utf,utf_need,cp>=0x1100?2:1);
+                if(valid)append(utf,utf_need,cell_width(cp));
                 else append((const unsigned char *)"?",1,1);
                 utf_need=utf_count=0;
             }
@@ -170,14 +186,24 @@ static void output(void *unused,unsigned char c) {
     if(c>=0xc2&&c<=0xf4){utf[0]=c;utf_count=1;utf_need=c<0xe0?2:c<0xf0?3:4;return;}
     if(c=='\n'){newline();return;}
     if(c=='\r'){column=used=0;return;}
-    if(c=='\b'||c==127){if(used){do{used--;}while(used&&((unsigned char)screen[line_count-1][used]&0xc0)==0x80);screen[line_count-1][used]=0;if(column)column--;}return;}
+    if(c=='\b'||c==127){
+        if(used){
+            unsigned char *line=(unsigned char *)row_at(line_count-1);
+            unsigned end=used;
+            do{used--;}while(used&&(line[used]&0xc0)==0x80);
+            unsigned cells=cell_width(codepoint(line+used,end-used));
+            column=column>=cells?column-cells:0;
+            memset(line+used,0,end-used);
+        }
+        return;
+    }
     if(c=='\t'){do {append((const unsigned char *)" ",1,1);}while(column%8);return;}
     if(c<32||c>126)return;
     append(&c,1,1);
 }
 static int input(void *unused) {
     (void)unused;if(key_read==key_write)return -1;
-    unsigned char c=keys[key_read];key_read=(key_read+1)%sizeof keys;return c;
+    unsigned char c=keys[key_read];keys[key_read]=0;key_read=(key_read+1)%sizeof keys;return c;
 }
 static void pointer_flush(void) {
     if(!pointer_pending||(devices.tail+128-devices.head-1)%128<4)return;
@@ -226,7 +252,8 @@ void linux_guest_clear(void) {
     queued_command=NULL;requested_app=0;owner=UINT32_MAX;
     memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
     memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
-    memset(keys,0,sizeof keys);memset(screen,0,sizeof screen);line_count=1;column=used=escape=utf_count=utf_need=0;
+    auth_wipe(keys,sizeof keys);auth_wipe(utf,sizeof utf);auth_wipe(screen,sizeof screen);
+    line_count=1;first_line=column=used=escape=utf_count=utf_need=0;
     /* Return every private page to the host after wiping it, including the
      * sparse page tables. Stopping a guest no longer retains a 64 MiB buffer. */
     net_stop();memset(&devices,0,sizeof devices);memset(&storage,0,sizeof storage);graphical=false;
@@ -257,13 +284,13 @@ static bool start(void (*out)(const char *)) {
     size_t image_size=(size_t)(linux_image_end-linux_image_start);
     size_t dtb_size=(size_t)(linux_dtb_end-linux_dtb_start);
     if(!image_size){out("Linux guest payload is not included in this build.");return false;}
-    if(image_size>GUEST_DTB-GUEST_LOAD||dtb_size>65536){out("Invalid bundled Linux image extent.");return false;}
+    if(image_size>GUEST_DTB-GUEST_LOAD||dtb_size>sizeof dtb){out("Invalid bundled Linux image extent.");return false;}
     linux_guest_clear();
     uint64_t free=pages_free(), reserve=(32u*1024u*1024u)/PAGE;
-    if(free<=reserve+(128u*1024u*1024u)/PAGE){out("At least 160 MiB free host RAM is required.");return false;}
+    if(free<=reserve+GUEST_MIN_RAM/PAGE){out("At least 160 MiB free host RAM is required.");return false;}
     uint64_t available=(free-reserve)/(1024u*1024u/PAGE);
     uint64_t size=requested_mib?requested_mib:available/2;
-    if(!requested_mib){if(size>1024)size=1024;if(size<128)size=128;}
+    if(!requested_mib){if(size>1024)size=1024;if(size<GUEST_MIN_MIB)size=GUEST_MIN_MIB;}
     if(size>available){out("Requested guest RAM exceeds available host memory. Stop the guest and choose a smaller limit.");return false;}
     memory=(struct guest_memory){.bytes=size*1024u*1024u,.budget=free-reserve,.allocate=guest_page_allocate,.pointer=phys_pointer,.release=page_free};
     memcpy(dtb,linux_dtb_start,dtb_size);
@@ -428,7 +455,7 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
         if(!strcmp(p+7,"auto")){requested_mib=0;memory_owner=auth_uid();out("Automatic RAM: up to 1 GiB, bounded by free host memory.");return true;}
         uint64_t value=0;const char *q=p+7;
         for(;*q>='0'&&*q<='9';++q){if(value>524288/10){value=UINT64_MAX;break;}value=value*10+(unsigned)(*q-'0');}
-        if(*q||value<128||value>524288)out("Usage: linux memory auto | linux memory MIB (128..524288, subject to free host RAM)");
+        if(*q||value<GUEST_MIN_MIB||value>524288)out("Usage: linux memory auto | linux memory MIB (128..524288, subject to free host RAM)");
         else {requested_mib=value;memory_owner=auth_uid();out("Guest RAM limit set. Opening the guest still requires confirmation.");}
     }
     else if(!strcmp(p,"apps")){for(unsigned i=0;i<ARRAY_SIZE(apps);i++){out(apps[i].id);out(apps[i].name);}
@@ -499,8 +526,8 @@ void linux_guest_tick(void) {
     }
 }
 const char *linux_guest_status(void){return state;}
-const char *linux_guest_line(unsigned n){return n<line_count?screen[n]:"";}
-unsigned linux_guest_lines(void){return line_count;}
+unsigned linux_guest_lines(void){return running&&auth_logged_in()&&owner==auth_uid()?line_count:0;}
+const char *linux_guest_line(unsigned n){return n<linux_guest_lines()?row_at(n):"";}
 uint64_t linux_guest_instructions(void){return vm.retired;}
 bool linux_guest_graphical(void){return graphical&&running;}
 bool linux_guest_pixels(unsigned row,uint32_t *pixels,unsigned n) {
