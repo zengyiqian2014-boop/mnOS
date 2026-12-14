@@ -95,6 +95,8 @@ installer-storage-test:
 	mkdir -p build
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinstaller tests/installer_storage.c installer/storage.c -o build/installer-storage-test
 	./build/installer-storage-test
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/installer_keyboard.c -o build/installer-keyboard-test
+	./build/installer-keyboard-test
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/boot_option.c -o build/boot-option-test
 	./build/boot-option-test
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude tests/installer_ui.c src/text.c assets/installer-font.c -o build/installer-ui-test

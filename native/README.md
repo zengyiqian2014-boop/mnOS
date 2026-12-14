@@ -88,9 +88,15 @@ GPL-3.0-or-later; the font license is in `assets/FONT-LICENSE.txt`.
   permissions, password changes, root account creation and session locking.
 - Original multi-window desktop, searchable launcher, files, text editor, settings,
   graphical UEFI installer, English/Chinese console help, PS/2 keyboard/mouse,
-  COM1 serial, PCI enumeration and basic ACPI S5 power-off.
+  optional COM1 serial, PCI enumeration and basic ACPI S5 power-off.
 - QEMU/Bochs DISPI 2D mode switching, three wallpapers and MNFS-backed display
   preferences. Other firmware framebuffers retain their boot-time display mode.
+
+The graphical installer and account form work without a serial console on
+the tested QEMU machines. Use PS/2 on AMD64 and a modern VirtIO MMIO keyboard
+on [ARM64](arch/arm64/README.md). Press `B` on the disk selection page to try
+the system without installing. The running system can still mount existing
+MNFS volumes. Use a blank test disk if you want a temporary session.
 
 Memory validation covers allocator boundaries at 64 TiB and an actual QEMU boot
 with **33 TiB of sparse guest RAM**, including reads/writes above 32 TiB. This is

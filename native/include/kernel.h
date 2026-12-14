@@ -42,6 +42,7 @@ static inline uint8_t inb(uint16_t p) {
     __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p));
     return v;
 }
+void serial_poll_input(void);
 static inline void outl(uint16_t p, uint32_t v) {
     __asm__ volatile("outl %0,%1" ::"a"(v), "Nd"(p));
 }

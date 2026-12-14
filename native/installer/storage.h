@@ -35,6 +35,7 @@ struct target {
     uint8_t path[4096];
 };
 size_t storage_list(const struct storage *, struct target *, size_t capacity);
+bool efi_virtio_mmio(struct services *, void *);
 bool storage_confirm(const struct storage *, const struct target *, void *aligned_sector);
 bool storage_read(const struct target *, uint64_t, unsigned, void *);
 bool storage_write(const struct target *, uint64_t, unsigned, const void *);

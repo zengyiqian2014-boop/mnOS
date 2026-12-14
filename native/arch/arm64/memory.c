@@ -183,7 +183,7 @@ void memory_init(void) {
         arm_map((void *)arm_root, p, p, RAM | RO | UXN);
     for (uintptr_t p = platform.ro_start; p < platform.ro_end; p += PAGE)
         arm_map((void *)arm_root, p, p, RAM | RO | PXN | UXN);
-    region(platform.uart, 4096, DEVICE);
+    if (platform.uart) region(platform.uart, 4096, DEVICE);
     region(platform.gicd, 65536, DEVICE);
     if (platform.gic_version == 2)
         region(platform.gicc, 8192, DEVICE);

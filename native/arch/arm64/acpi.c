@@ -90,7 +90,8 @@ bool arm_acpi(const void *rsdp, bool (*valid)(uint64_t, size_t)) {
         }
         at += n;
     }
-    return platform.uart && platform.gicd &&
+    /* The EFI entry checks for either a supported GOP or a serial console. */
+    return platform.gicd &&
            ((platform.gic_version == 2 && platform.gicc) ||
             (platform.gic_version == 3 && platform.gicr && platform.gicr_size));
 }

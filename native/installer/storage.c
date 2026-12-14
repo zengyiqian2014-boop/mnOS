@@ -48,8 +48,10 @@ static bool virtio_mmio(const struct path *path) {
  * firmware to bind controllers supported by the installed kernel. */
 static const struct guid pci_io_guid = {
     0x4cf5b200, 0x68b8, 0x4ca5, {0x9e, 0xec, 0xb2, 0x3e, 0x3f, 0x50, 0x02, 0x9a}};
-static const struct guid virtio_guid = {
-    0xfa920010, 0x6785, 0x4941, {0xb6, 0xec, 0x49, 0x8c, 0x57, 0x9f, 0x16, 0x0a}};
+bool efi_virtio_mmio(struct services *bs, void *device) {
+    struct path p;
+    return path_of(bs, device, &p) && virtio_mmio(&p);
+}
 struct pci_io {
     void *poll_mem, *poll_io, *mem_read, *mem_write, *io_read, *io_write;
     status (*read_config)(void *, uint32_t, uint32_t, size_t, void *);
@@ -77,8 +79,7 @@ static void connect_storage(struct services *bs, bool arm64) {
             continue;
         if (arm64) {
             const struct virtio_device *virt = interface;
-            struct path path;
-            if (virt->device_id != 2 || !path_of(bs, list[i], &path) || !virtio_mmio(&path))
+            if (virt->device_id != 2 || !efi_virtio_mmio(bs, list[i]))
                 continue;
         } else {
             struct pci_io *pci = interface;

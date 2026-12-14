@@ -112,9 +112,10 @@ struct VM {
     int serial = -1, monitor = -1;
     std::string output;
     fs::path log;
+    enum class Input { Serial, Local, FirmwareUSB };
     VM(const fs::path &build, const fs::path &work, const std::string &arch, unsigned phase,
        const std::vector<std::string> &extra = {}, const fs::path &verified_media = {},
-       bool usb_install = false, bool fail_writes = false)
+       bool usb_install = false, bool fail_writes = false, Input input = Input::Serial)
         : log(build / ("desktop-" + arch + "-" + std::to_string(phase) + ".log")) {
         std::ofstream(log).close();
         auto disk = work / "disk.img", vars = work / "vars.fd",
@@ -143,15 +144,15 @@ struct VM {
                  "-global",
                  "virtio-mmio.force-legacy=false",
                  "-device",
-                 "virtio-rng-device",
-                 "-device",
-                 "virtio-keyboard-device",
-                 "-device",
-                 "virtio-mouse-device",
-                 "-drive",
+                 "virtio-rng-device"});
+            if (input == Input::FirmwareUSB)
+                a.insert(a.end(), {"-device", "qemu-xhci,id=installerusb",
+                                   "-device", "usb-kbd,bus=installerusb.0"});
+            else
+                a.insert(a.end(), {"-device", "virtio-keyboard-device"});
+            a.insert(a.end(), {"-device", "virtio-mouse-device", "-drive",
                  "file=" + disk.string() + ",format=raw,if=none,id=data",
-                 "-device",
-                 "virtio-blk-device,drive=data"});
+                 "-device", "virtio-blk-device,drive=data"});
         } else {
             if (phase == 0 && !secure)
                 fs::copy_file(firmware("/usr/share/OVMF/OVMF_VARS_4M.fd"), vars);
@@ -228,7 +229,8 @@ struct VM {
                                                  "-qmp",
                                                  "unix:" + qmp.string() + ",server=on,wait=off",
                                                  "-serial",
-                                                 "unix:" + socket.string() + ",server=on,wait=on"};
+                                                 input != Input::Serial ? "none" :
+                                                     "unix:" + socket.string() + ",server=on,wait=on"};
         a.insert(a.end(), common.begin(), common.end());
         if (std::getenv("MNOS_TEST_LINUX_GUEST")) {
             a.insert(a.end(), {"-netdev", "user,id=guestnet", "-device",
@@ -236,7 +238,7 @@ struct VM {
         }
         a.insert(a.end(), extra.begin(), extra.end());
         pid = launch(a);
-        serial = connect_socket(socket);
+        if (input == Input::Serial) serial = connect_socket(socket);
         monitor = connect_socket(qmp);
         qmp_command("{\"execute\":\"qmp_capabilities\"}");
     }

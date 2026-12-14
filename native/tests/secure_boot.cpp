@@ -3,6 +3,7 @@
 #define main native_desktop_suite
 #include "desktop_vm.cpp"
 #undef main
+#include "keyboard_boot.hpp"
 
 int main(int argc, char **argv) {
     try {
@@ -14,7 +15,10 @@ int main(int argc, char **argv) {
         const auto work = base / scenario;
         const bool usb = scenario == "usb-install";
         const bool io_error = scenario == "write-failed";
-        require(scenario == "install" || usb || io_error || scenario == "installer-off" || scenario == "system-off" ||
+        const bool keyboard = scenario == "keyboard" || scenario == "keyboard-live" ||
+                              (scenario == "keyboard-usb" && arch == "arm64");
+        require(scenario == "install" || usb || io_error || keyboard ||
+                scenario == "installer-off" || scenario == "system-off" ||
                 scenario == "installer-rejected" || scenario == "system-rejected", "unknown case");
         require(fs::create_directory(work), "test directory exists");
         const bool installed = scenario.rfind("system-", 0) == 0;
@@ -26,7 +30,9 @@ int main(int argc, char **argv) {
             fs::resize_file(disk, 256ULL << 20);
         }
         fs::copy_file(vars, work / "vars.fd");
-        if (io_error) {
+        if (keyboard) {
+            keyboard_boot(work, arch, iso, scenario);
+        } else if (io_error) {
             VM vm(work, work, arch, 0, {}, iso, false, true);
             vm.wait("mnOS: Secure Boot enforced.");
             vm.wait("INSTALLER READY");

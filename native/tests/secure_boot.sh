@@ -62,24 +62,36 @@ deny verify "$tmp/modified.iso" "$cert"
 echo "NATIVE VERIFIED MEDIA PASS $arch separate signatures, mismatched identity and changed bytes rejected"
 run() {
     timeout 360 "$tmp/vm" "$arch" "$image" "$1" "$tmp" "$2"
-    if [[ $2 != install && $2 != usb-install && $2 != write-failed ]]; then rm -rf -- "${tmp:?}/$2"; fi
+    if [[ $2 == installer-* || $2 == system-* ]]; then
+        rm -rf -- "${tmp:?}/$2"
+    fi
 }
-for medium in install usb-install write-failed; do
+media=(install usb-install keyboard keyboard-live write-failed)
+if [[ $arch == arm64 ]]; then media+=(keyboard-usb); fi
+for medium in "${media[@]}"; do
     run "$tmp/trusted.fd" "$medium"
     # Read the actual nonvolatile records after QEMU exits.
     virt-fw-vars -i "$tmp/$medium/vars.fd" --print > "$tmp/$medium.entries"
-    if [[ $medium == usb-install ]]; then
+    if [[ $medium == usb-install || $medium == keyboard || $medium == keyboard-usb ]]; then
         grep -F 'title="mnOS"' "$tmp/$medium.entries" | grep -F "$efi"
     elif grep -qF 'title="mnOS"' "$tmp/$medium.entries"; then
         echo "Unexpected boot entry for $medium" >&2
         exit 1
     fi
     echo "NATIVE BOOT POLICY PASS $arch $medium persistent UEFI entries checked"
+    if [[ $medium == keyboard-live ]]; then
+        cmp -n $((256 * 1024 * 1024)) "$tmp/$medium/disk.img" /dev/zero
+        echo "NATIVE KEYBOARD PASS $arch no serial, try without installing and blank disk untouched"
+        continue
+    fi
     [[ $medium != write-failed ]] || continue
     mcopy -i "$tmp/$medium/disk.img@@1048576" "::EFI/BOOT/$efi" "$tmp/$medium.efi"
     cmp "$tmp/$medium.efi" "$out/$efi"
     sbverify --cert "$cert" "$tmp/$medium.efi"
     echo "NATIVE VERIFIED PAYLOAD PASS $arch $medium installed boot file matches the signed original"
+done
+for page in review installed account username next; do
+    cp "$tmp/keyboard/$page.ppm" "$out/keyboard-$page.ppm"
 done
 cp "$tmp"/usb-{installer,installer-zh,review-zh,desktop}.ppm "$out/"
 rm -rf -- "${tmp:?}/usb-install"

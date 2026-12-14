@@ -80,13 +80,23 @@ The existing x86 33-TiB sparse-RAM test is **not** an ARM64 physical-RAM stress
 test. Dynamic CPU allocation does not promise unlimited processors. Board RAM
 maps, GIC redistributor ranges, PSCI, CPU features and available RAM still apply.
 
-Hardware support requires a 4-KiB-capable AArch64 CPU, PSCI, PL011/SBSA-compatible
-UART and GICv2/v3. Firmware must expose FDT or the supported ACPI tables. ACPI
+Hardware support requires a 4-KiB-capable AArch64 CPU, PSCI and GICv2/v3.
+Output requires a usable UEFI GOP framebuffer or a PL011/SBSA-compatible UART.
+Direct boot without UEFI requires serial. Firmware must expose FDT or the supported ACPI tables. ACPI
 currently supports one GIC redistributor discovery range; FDT input is bounded
 and malformed/oversized tables fail closed. These requirements cover useful
 virtual and server-style platforms; **no physical board has been verified**.
 Raspberry Pi, Rockchip and Apple Silicon are not claimed to work from this ISO
 without their respective boot firmware and missing platform drivers.
+
+The installer reads UEFI console input first. On QEMU `virt` with AAVMF it
+can also drive an unclaimed modern VirtIO MMIO keyboard if the firmware has
+the transport but no keyboard driver. This fallback expects the private EDK II
+VirtioDevice layout tested with edk2-stable202502. It does not touch PCI
+keyboards or replace a bound firmware driver. If the firmware differs, use a
+firmware-supported USB keyboard during installation. Keep the modern MMIO
+keyboard in the VM for the native desktop. The installed kernel uses its own
+driver and does not call the firmware transport.
 
 Native VirtIO drivers currently use modern **MMIO**, not PCI transports. FDT
 enumerates them. Generic PCI ECAM from FDT or ACPI MCFG also supports the new

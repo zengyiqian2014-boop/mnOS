@@ -207,7 +207,7 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
     } else {
         if (!rsdp || !arm_acpi(rsdp, firmware_address))
             return message(s, (const uint16_t *)L"mnOS: unsupported ACPI platform (requires "
-                                                L"PL011/SBSA UART, GICv2/v3 and PSCI).\r\n");
+                                                L"GICv2/v3, system timer and PSCI).\r\n");
         for (size_t at = 0; at < map_bytes; at += map_stride) {
             struct memory_descriptor *d = (void *)(memory_map + at);
             if ((d->type >= 1 && d->type <= 7) || d->type == 9 || d->type == 10) {
@@ -251,6 +251,8 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
         }
     }
     framebuffer(bs);
+    if (!platform.uart && !boot.fb.pixels)
+        return message(s, (const uint16_t *)L"mnOS: no usable UEFI display or PL011 serial console.\r\n");
     platform.uefi = true;
     s->out->print(
         s->out,

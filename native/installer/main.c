@@ -5,6 +5,7 @@
 #include "disk_layout.h"
 #include "efi.h"
 #include "storage.h"
+#include "keyboard.h"
 #include "boot-option.h"
 #include "mnfs.h"
 #include "font.h"
@@ -445,10 +446,12 @@ static void start_desktop(void) {
     status (*load)(uint8_t, void *, void *, void *, size_t, void **) = (void *)bs->fn[22];
     status (*start)(void *, size_t *, uint16_t **) = (void *)bs->fn[23];
     void *image = NULL;
-    if (load(0, self, NULL, (void *)system_payload, system_payload_end - system_payload, &image) ||
+    if (!installer_keyboard_close() ||
+        load(0, self, NULL, (void *)system_payload, system_payload_end - system_payload, &image) ||
         start(image, NULL, NULL)) {
         failed = true;
         stage = 3;
+        installer_keyboard_open(bs, self);
         message = tr("Native boot failed. Check firmware and device compatibility.",
                      "自研内核启动失败。请检查固件和设备兼容性。");
         draw();
@@ -461,6 +464,7 @@ static void restart(void) {
     };
     struct runtime *rt = system->runtime;
     void (*reset)(uint32_t, status, size_t, void *) = (void *)rt->fn[10];
+    installer_keyboard_close();
     reset(0, 0, 0, NULL);
 }
 status efi_main(void *image, struct system_table *s) {
@@ -509,11 +513,15 @@ status efi_main(void *image, struct system_table *s) {
     mouse_x = width / 2;
     mouse_y = height / 2;
     discover();
+    if (installer_keyboard_open(bs, self))
+        log_message("INSTALLER: VirtIO MMIO keyboard ready.");
     draw();
     status (*stall)(size_t) = (void *)bs->fn[28];
     for (;;) {
         struct key k = {0};
-        bool key_ready = !s->in->read(s->in, &k), changed = false, down = mouse_down;
+        bool key_ready = s->in && s->in->read && !s->in->read(s->in, &k);
+        if (!key_ready) key_ready = installer_keyboard_read(&k);
+        bool changed = false, down = mouse_down;
         struct pointer_state relative = {0};
         struct absolute_state absolute = {0};
         if (mouse && !mouse->state(mouse, &relative)) {

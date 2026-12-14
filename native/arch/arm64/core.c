@@ -143,9 +143,11 @@ _Noreturn void arm_ap_main(struct cpu *c) {
 }
 void arm_input_poll(void) {
     /* Match the AMD64 UART budget so serial traffic cannot monopolize a tick. */
-    for (unsigned n = 0; n < 64 && !(mmio_read(platform.uart + 0x18) & 16); ++n) {
-        char c = mmio_read(platform.uart) & 255;
-        ui_serial_key(c);
+    for (unsigned n = 0; platform.uart && n < 64; ++n) {
+        if (mmio_read(platform.uart + 0x18) & 16) break;
+        uint32_t data = mmio_read(platform.uart);
+        if (!(data & 0x700)) /* Discard PL011 break, parity and framing errors. */
+            ui_serial_key((char)data);
     }
     arm_virtio_input();
     ui_tick();
@@ -190,9 +192,9 @@ __attribute__((no_stack_protector)) void arm_main(void) {
     primary.hardware_id = sys_read(mpidr_el1) & 0xff00ffffffULL;
     primary.online = 1;
     sys_write(tpidr_el1, (uintptr_t)&primary);
-    if (!platform.uart || !platform.gicd ||
+    if ((!platform.uart && !boot.fb.pixels) || !platform.gicd ||
         (platform.gic_version != 2 && platform.gic_version != 3))
-        panic("PL011 / GIC platform description required");
+        panic("console or framebuffer and GIC required");
     log_write("mnOS original ARM64 kernel / EL1\n");
     log_write(platform.uefi ? "UEFI ExitBootServices completed\n" : "Direct FDT boot\n");
     log_write(platform.fdt ? "ARM platform: FDT\n" : "ARM platform: ACPI\n");
