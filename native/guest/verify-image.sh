@@ -5,6 +5,11 @@ set -euo pipefail
 export LC_ALL=C
 ROOT=$(cd -- "$(dirname "$0")/.." && pwd)
 OUT=$ROOT/build/guest
+# shellcheck source=inputs.sh
+. "$ROOT/guest/inputs.sh"
+guest_source_manifest | cmp - "$OUT/SOURCES.sha256"
+guest_check_kernel "$OUT/linux.config"
+(cd "$OUT" && guest_boot_digests | cmp - SHA256SUMS)
 LIVE=${MNOS_LIVE_SOURCE:-$ROOT/../live/src}
 image=${1:-$OUT/rootfs.squashfs}
 work=$(mktemp -d)
@@ -24,6 +29,7 @@ matches() {
     fi
 }
 matches "$ROOT/guest/debian-init" sbin/mnos-init
+matches "$OUT/busybox" usr/local/lib/mnos/busybox
 matches "$ROOT/guest/debian-help" usr/local/bin/help
 matches "$ROOT/guest/dhcp" usr/local/lib/mnos-dhcp
 matches "$ROOT/guest/xorg.conf" etc/X11/xorg.conf
@@ -43,8 +49,4 @@ done
 for entry in "$work/desktop-entries/"*.desktop; do
     matches "$entry" "usr/share/applications/$(basename "$entry")"
 done
-for name in SHMEM TMPFS MEMFD_CREATE USER_NS SECCOMP_FILTER; do
-    grep -qx "CONFIG_${name}=y" "$OUT/linux.config"
-done
-(cd "$OUT" && sha256sum -c SHA256SUMS)
 printf 'GUEST IMAGE INPUTS PASS: packaged init, GUI session, application sources and kernel configuration\n'
