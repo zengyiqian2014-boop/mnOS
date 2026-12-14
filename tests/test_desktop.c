@@ -7,6 +7,10 @@
 #include <assert.h>
 
 int main(void) {
+    tty = -1;
+    running = 1;
+    terminal();
+    assert(!running); /* A disconnected console closes the session. */
     page = HOME;
     running = 1;
     key('p');

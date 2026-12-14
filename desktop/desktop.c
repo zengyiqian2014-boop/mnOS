@@ -210,7 +210,18 @@ static void restore(void) {
 static void terminal(void) {
     restore();
     const char message[] = "\033[2J\033[HmnOS terminal. Type exit to return to the desktop.\r\n";
-    (void)write(tty, message, sizeof(message) - 1);
+    for (size_t sent = 0; sent < sizeof(message) - 1;) {
+        if (!running) return;
+        ssize_t n = write(tty, message + sent, sizeof(message) - 1 - sent);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            /* A lost console must not inherit a new interactive shell. */
+            running = 0;
+            return;
+        }
+        sent += (size_t)n;
+    }
+    if (!running) return;
     pid_t child = fork();
     if (child == 0) {
         signal(SIGINT, SIG_DFL);

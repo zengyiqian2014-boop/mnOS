@@ -15,7 +15,8 @@ if [[ -z ${GEN_INIT_CPIO:-} ]]; then
 fi
 sh tests/test-console-auth.sh
 sh tests/test-build-mountpoints.sh
-cc -O1 -g -fsanitize=address,undefined tests/test_desktop.c -o "$tmp/desktop"
+cc -O2 -g -Wall -Wextra -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 \
+    -fsanitize=address,undefined tests/test_desktop.c -o "$tmp/desktop"
 "$tmp/desktop"
 c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/legacy-console.cpp -o "$tmp/console"
 for mode in tty1 ttyS0 tty1-desktop; do
