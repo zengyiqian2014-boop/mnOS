@@ -45,9 +45,10 @@ struct Frame {
     }
 };
 template<class Match>
-static Frame wait_frame(VM &vm, const fs::path &file, Match match) {
+static Frame wait_frame(VM &vm, const fs::path &file, Match match,
+                        std::chrono::seconds timeout = 90s) {
     Frame f;
-    auto deadline = Clock::now() + 90s;
+    auto deadline = Clock::now() + timeout;
     do {
         vm.screenshot(file);
         if (f.read(file) && match(f)) return f;
@@ -69,7 +70,20 @@ static void account_input(VM &vm, const fs::path &work) {
         return f.account_form() && !f.has_name() && f.prompt_changed(first);
     });
 }
-static void keyboard_boot(const fs::path &work, const std::string &arch, const fs::path &iso,
+// Only confirm the private disposable test disk after checking the review screen.
+static void confirm_disk_install(VM &vm, const fs::path &work) {
+    vm.key("ret");
+    wait_frame(vm, work/"review.ppm", [](const Frame &f) {
+        return f.color(f.w/2, f.h/2+24) == 0x1b3041 &&
+               f.color(f.w/2, f.h/2+71) == 0x86e8cb;
+    });
+    for (const char *key : {"shift-e","shift-r","shift-a","shift-s","shift-e","ret"})
+        vm.key(key);
+    wait_frame(vm, work/"installed.ppm", [](const Frame &f) {
+        return f.matches(f.w/2-380, f.h/2-218, 512, 45, 0x86e8cb) > 50;
+    });
+}
+inline void keyboard_boot(const fs::path &work, const std::string &arch, const fs::path &iso,
                           const std::string &mode = "keyboard") {
     // Each caller creates this throwaway disk immediately before this test.
     require(fs::file_size(work/"disk.img") == (256ULL << 20), "expected a new fixture disk");
@@ -87,16 +101,7 @@ static void keyboard_boot(const fs::path &work, const std::string &arch, const f
             return;
         }
         vm.key("l");
-        vm.key("ret");
-        wait_frame(vm, work/"review.ppm", [](const Frame &f) {
-            return f.color(f.w/2, f.h/2+24) == 0x1b3041 &&
-                   f.color(f.w/2, f.h/2+71) == 0x86e8cb;
-        });
-        for (const char *key : {"shift-e","shift-r","shift-a","shift-s","shift-e","ret"})
-            vm.key(key);
-        wait_frame(vm, work/"installed.ppm", [](const Frame &f) {
-            return f.matches(f.w/2-380, f.h/2-218, 512, 45, 0x86e8cb) > 50;
-        });
+        confirm_disk_install(vm, work);
     }
     {
         VM vm(work, work, arch, 1, {}, iso, false, false, VM::Input::Local);

@@ -105,7 +105,13 @@ installer-storage-test:
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude tests/installer_ui.c src/text.c assets/installer-font.c -o build/installer-ui-test
 	./build/installer-ui-test
 
-host-tests: uvc-tests memory-tests installer-storage-test build/host/monocypher.o
+.PHONY: display-test
+display-test:
+	mkdir -p build
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude tests/display.c -o build/display-test
+	./build/display-test
+
+host-tests: uvc-tests memory-tests installer-storage-test display-test build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o

@@ -17,7 +17,7 @@ static uint32_t canvas[2560 * 1440] __attribute__((aligned(4096)));
 static int width, height, page = -1, cursor_x = 640, cursor_y = 360, old_x = 640, old_y = 360;
 static bool ready, dirty = true, cursor_dirty, left_down, power_dialog;
 static bool clock_started;
-static uint64_t clock_origin_ms, elapsed_ms;
+static uint64_t clock_origin_ms, elapsed_ms, painted_minutes;
 static uint64_t uptime_seconds(void) {
     const uint64_t current=usb_millis();
     // Interrupt counts may lag during interpreter work and then catch up in
@@ -112,14 +112,31 @@ static void numeric(int x, int y, uint64_t n, unsigned size, uint32_t color) {
     number(b, n);
     text(x, y, b, size, color);
 }
+static uint32_t pack_color(uint32_t rgb) {
+    return (((rgb >> 16) & 255) << boot.fb.red) | (((rgb >> 8) & 255) << boot.fb.green) |
+           ((rgb & 255) << boot.fb.blue);
+}
 static void display_rect(int x, int y, int w, int h) {
-    for (int j = y < 0 ? 0 : y; j < y + h && j < height; ++j)
-        for (int i = x < 0 ? 0 : x; i < x + w && i < width; ++i) {
-            uint32_t c = canvas[j * width + i];
-            boot.fb.pixels[j * (boot.fb.pitch / 4) + i] = (((c >> 16) & 255) << boot.fb.red) |
-                                                          (((c >> 8) & 255) << boot.fb.green) |
-                                                          ((c & 255) << boot.fb.blue);
+    if (w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = (int64_t)x + w > width ? width : x + w;
+    int y1 = (int64_t)y + h > height ? height : y + h;
+    if (x0 >= x1 || y0 >= y1) return;
+    const bool bgr = boot.fb.red == 16 && boot.fb.green == 8 && boot.fb.blue == 0;
+    const bool rgb = boot.fb.red == 0 && boot.fb.green == 8 && boot.fb.blue == 16;
+    const size_t stride = boot.fb.pitch / sizeof(uint32_t);
+    for (int j = y0; j < y1; ++j) {
+        const uint32_t *src = canvas + j * width;
+        volatile uint32_t *dst = boot.fb.pixels + j * stride;
+        /* Keep single 32-bit framebuffer writes and leave row padding alone. */
+        if (bgr) {
+            for (int i = x0; i < x1; ++i) dst[i] = src[i] & 0xffffff;
+        } else if (rgb) {
+            for (int i = x0; i < x1; ++i) dst[i] = __builtin_bswap32(src[i] << 8);
+        } else {
+            for (int i = x0; i < x1; ++i) dst[i] = pack_color(src[i]);
         }
+    }
 }
 static bool cursor_polygon(int x, int y, const int points[7][2]) {
     bool in = false;
@@ -130,20 +147,32 @@ static bool cursor_polygon(int x, int y, const int points[7][2]) {
     }
     return in;
 }
-static void cursor(void) {
+/* Only the coverage is constant. Always blend against the current session. */
+static struct cursor_coverage {
+    uint8_t light, dark;
+} coverage[27][20];
+static void prepare_cursor(void) {
     static const int outline[7][2] = {{0,0},{0,23},{6,17},{10,26},{14,24},{10,16},{19,16}};
     static const int fill[7][2] = {{1,2},{1,20},{6,15},{11,24},{12,23},{8,15},{16,15}};
     for (int j = 0; j < 27; ++j)
         for (int i = 0; i < 20; ++i) {
-            int x = cursor_x + i, y = cursor_y + j;
-            if (x < 0 || y < 0 || x >= width || y >= height)
-                continue;
             unsigned dark = 0, light = 0;
             for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
                 int xx = i*8+sx*2+1, yy = j*8+sy*2+1;
                 if (cursor_polygon(xx,yy,fill)) light++;
                 else if (cursor_polygon(xx,yy,outline)) dark++;
             }
+            coverage[j][i].light = (uint8_t)light;
+            coverage[j][i].dark = (uint8_t)dark;
+        }
+}
+static void cursor(void) {
+    for (int j = 0; j < 27; ++j)
+        for (int i = 0; i < 20; ++i) {
+            int x = cursor_x + i, y = cursor_y + j;
+            if (x < 0 || y < 0 || x >= width || y >= height)
+                continue;
+            unsigned dark = coverage[j][i].dark, light = coverage[j][i].light;
             uint32_t c = canvas[y*width+x], result = 0;
             for (unsigned shift = 0; shift < 24; shift += 8) {
                 unsigned channel = (((0xe9f3f5u>>shift)&255)*light +
@@ -151,10 +180,7 @@ static void cursor(void) {
                                     ((c>>shift)&255)*(16-light-dark))/16;
                 result |= channel << shift;
             }
-            c = result;
-            boot.fb.pixels[y * (boot.fb.pitch / 4) + x] = (((c >> 16) & 255) << boot.fb.red) |
-                                                          (((c >> 8) & 255) << boot.fb.green) |
-                                                          ((c & 255) << boot.fb.blue);
+            boot.fb.pixels[(size_t)y * (boot.fb.pitch / 4) + x] = pack_color(result);
         }
     old_x = cursor_x;
     old_y = cursor_y;
@@ -959,16 +985,35 @@ static bool search_match(const char *s) {
     }
     return false;
 }
-static void background(void) {
-    for (int y = 36; y < height; y++)
-        for (int x = 0; x < width; x++) {
-            unsigned depth =
-                (unsigned)((int64_t)(width - x) * (height - y) * 54 / (width * height));
-            uint32_t c = wallpaper == 2
-                             ? BG
-                             : ((12 + depth / 5) << 16) | ((25 + depth / 2) << 8) | (38 + depth);
-            canvas[y * width + x] = c;
+static void fill_wallpaper(void) {
+    /* Redraw the entire canvas. A login form has no panel of its own to
+     * overwrite a previous user's task names, clock or account name. */
+    const unsigned w = (unsigned)width, h = (unsigned)height;
+    if (!w || !h) return;
+    const unsigned area = w * h;
+    if (wallpaper == 2) {
+        for (unsigned i = 0; i < area; ++i) canvas[i] = BG;
+        return;
+    }
+    /* At most 55 colours per row. The last column at depth >= d is
+     * w - ceil(d * area / step). ui_init bounds area * 54 to 199065600.
+     * Keep the original integer rounding without a division per pixel. */
+    uint32_t palette[55];
+    for (unsigned d = 0; d <= 54; ++d)
+        palette[d] = ((12 + d / 5) << 16) | ((25 + d / 2) << 8) | (38 + d);
+    for (unsigned y = 0; y < h; ++y) {
+        uint32_t *row = canvas + y * w;
+        const unsigned step = (h - y) * 54;
+        unsigned x = 0;
+        for (unsigned d = step / h; d; --d) {
+            const unsigned end = w - (area * d - 1) / step;
+            while (x < end) row[x++] = palette[d];
         }
+        while (x < w) row[x++] = palette[0];
+    }
+}
+static void background(void) {
+    fill_wallpaper();
     if (wallpaper == 0)
         for (int n = 0; n < 8; n++)
             for (int x = 0; x < width; x++) {
@@ -1275,6 +1320,7 @@ static void draw(void) {
     text_fit(width - 171, 4, auth_name(), 16, MUTED, 86);
     char uptime[16];
     uint64_t minutes = uptime_seconds() / 60;
+    painted_minutes = minutes;
     number(uptime, minutes / 60);
     size_t clock_end = strlen(uptime);
     uptime[clock_end++] = ':';
@@ -1359,7 +1405,8 @@ void ui_init(void) {
         clock_origin_ms=usb_millis();
         clock_started=true;
     }
-    if (!boot.fb.pixels || boot.fb.width > 2560 || boot.fb.height > 1440) {
+    if (!boot.fb.pixels || !boot.fb.width || !boot.fb.height ||
+        boot.fb.width > 2560 || boot.fb.height > 1440) {
         ready = false;
         page = 4;
         log_write("CONSOLE: serial terminal, graphical display unavailable\n");
@@ -1367,6 +1414,7 @@ void ui_init(void) {
     }
     width = (int)boot.fb.width;
     height = (int)boot.fb.height;
+    prepare_cursor();
     int w = width > 1100 ? 900 : width - 176, h = height > 740 ? 590 : height - 104;
     for (unsigned i = 0; i < APP_COUNT; i++) {
         windows[i].x = (width > 1100 ? (width - w) / 2 : 144) + (int)(i % 3) * 12;
@@ -1437,6 +1485,20 @@ static void sync_session(void) {
         dirty = true;
     }
 }
+static bool periodic_redraw(uint64_t seconds, uint64_t tick, bool login_form) {
+    /* Input and authentication transitions mark dirty separately. The form
+     * has no live desktop content. Keep polling all devices and auth timers. */
+    if (login_form) return false;
+    if (page == 7 && windows[7].open && !windows[7].minimized && tick % 10 == 0)
+        return true;
+    if (tick % PIT_HZ) return false;
+    if (seconds / 60 != painted_minutes) return true;
+    /* Monitor, terminal, camera, settings and Linux may change in the
+     * background. Welcome, file view and editor redraw on explicit events. */
+    for (unsigned i = 3; i < APP_COUNT; ++i)
+        if (windows[i].open && !windows[i].minimized) return true;
+    return false;
+}
 void ui_tick(void) {
     const uint64_t seconds=uptime_seconds();
     if (*notice && seconds >= notice_until) {
@@ -1461,12 +1523,7 @@ void ui_tick(void) {
     }
     linux_guest_tick();
     if (!ready) return;
-    // Keep the foreground guest responsive without repainting the entire
-    // desktop ten times a second while the host terminal/settings are focused.
-    // Background windows still refresh with the normal one-second clock tick.
-    if (page==7 && windows[7].open && !windows[7].minimized && ticks % 10 == 0)dirty=true;
-    if (ticks % PIT_HZ == 0)
-        dirty = true;
+    if (!dirty && periodic_redraw(seconds, ticks, auth_prompting())) dirty = true;
     if (dirty && ticks % 5 == 0)
         draw();
     else if (cursor_dirty && ticks % 3 == 0) {

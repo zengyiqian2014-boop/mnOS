@@ -36,18 +36,19 @@ jobs:
             -v "$PWD:/source:ro" mnos-auth-test bash /source/native/tests/package_bridge.sh
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t mnos-native-builder -f native/Builder.Dockerfile .
       - name: Verify both real native installations and authenticator logins
         run: |
-          docker run --rm --init --network none -v "$PWD/native:/native" -w /native mnos-native-builder bash -ec '
+          docker run --rm --init --network none --shm-size=768m -v "$PWD/native:/native" -w /native mnos-native-builder bash -ec '
             make host-tests
             sh installer/build.sh
             c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/factor_vm.cpp -lcrypto -o build/factor-vm
             build/factor-vm build/desktop amd64
-            build/factor-vm build/desktop arm64'
+            build/factor-vm build/desktop arm64
+            bash tests/graphical_auth.sh'
       - name: Boot overlapping large EFI payloads with 2 GiB RAM
         run: |
           docker run --rm --init --network none -v "$PWD/native:/native" -w /native \

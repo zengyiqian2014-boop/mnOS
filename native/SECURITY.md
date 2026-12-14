@@ -63,6 +63,9 @@ AMD64 和 ARM64 各有一份离线安装镜像。安装后由 UEFI 启动 mnOS �
   登录状态。**串口可操作当前会话，只能接入可信设备。** 本地键盘命令及其同步文件输出
   不回显至串口。来自串口的命令、系统诊断和异步程序输出仍可能出现在串口记录中。
   `clear`、切换用户和锁屏会擦除内核中的终端历史，无法清除外接设备已保存的日志。
+- 锁屏或切换到认证表单时，桌面会重画整幅画面，包括原先显示账号和任务的顶栏。
+  光标缓存只存形状，不保留底下的窗口像素。静止的登录页等待输入或认证状态变化再重绘。
+  桌面时钟每分钟刷新，监视器、相机和 Linux 窗口仍按各自的节奏刷新。
 - 含 Linux 兼容环境的版本在自研内核中解释 RV64 指令。控制台保留最近 128 行，
   仅当前已登录的所属账号可以查看。停止时先擦除输入队列、控制台、客户机内存及其
   页表，再归还物理页。安装后启用的持久化磁盘会保留文件。客户机输出仍会进入串口。
@@ -76,8 +79,8 @@ AMD64 和 ARM64 各有一份离线安装镜像。安装后由 UEFI 启动 mnOS �
 
 ```sh
 docker build -t mnos-native-qa -f native/Builder.Dockerfile .
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD/native:/native" \
-  -w /native mnos-native-qa bash -ec 'bash tests/desktop_ci.sh && bash tests/efi_large.sh'
+docker run --rm --network none --shm-size=768m --user "$(id -u):$(id -g)" -v "$PWD/native:/native" \
+  -w /native mnos-native-qa bash -ec 'bash tests/desktop_ci.sh && bash tests/graphical_auth.sh && bash tests/efi_large.sh'
 ```
 
 构建核对第三方源码哈希、保护符号和最终链接内容。两种架构分别直接链接内核的
@@ -86,6 +89,12 @@ UBSan 和 OpenSSL 对照，覆盖只读源页、不可访问的页边界、跨�
 会话切换和口令边界。虚拟机测试覆盖安装与重启、认证、文件与进程权限、熵源失败、
 串口登录、ARM64 多种启动配置及大 EFI 载荷。Monocypher 的版本和上游修复说明见
 `native/vendor/README.md`。
+
+`make display-test` 检查全屏覆盖、像素格式、裁剪、行填充、光标和空闲刷新。
+`tests/graphical_auth.sh` 使用 Full 离线 ISO、临时虚拟盘和键盘，在两种架构上禁用串口。
+它从实际画面读取二维码并与手动密钥比对，用独立的 OpenSSL 计算验证码，重启后验证登录，
+最后逐像素比对锁屏顶栏和首次登录画面。测试盘和认证画面仅存放在容器的临时共享内存中，
+测试结束清理，不能把它们作为构建产物上传。
 
 本版本仍是开发预览。桌面和若干服务运行在内核内，MNFS 没有全盘加密。
 请勿用它存放唯一一份重要数据。反馈兼容性问题时可附版本、设备型号和脱敏日志，
