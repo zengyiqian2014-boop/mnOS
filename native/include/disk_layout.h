@@ -22,7 +22,9 @@ struct disk_boot_plan {uint64_t esp_sectors,data_start,payload_start;uint32_t fa
 bool disk_plan_boot(size_t payload_bytes,struct disk_boot_plan *);
 bool disk_read_installed_esp(const struct disk_io *, const struct disk_boot_plan *,
                              const uint8_t disk_guid[16], uint8_t esp_guid[16]);
-/* Caller must obtain explicit destructive-install confirmation before calling. */
+/* Caller must obtain explicit destructive-install confirmation before calling.
+ * Progress is for writing the boot volume only. 100 follows the final flush.
+ * The caller still has to set up the data volume and verify the installation. */
 bool disk_install_boot(const struct disk_io *, const void *, size_t, bool arm64,
                        const uint8_t guid[16], void (*progress)(unsigned));
 #endif

@@ -17,6 +17,11 @@ screen. The installer checks the same device path, media ID and sector count
 before writing. Keep the drive attached. Some devices cannot reliably report
 replacement media. The UEFI header displays the boot policy for this launch.
 
+After setup of the data volume, the installer reads the boot file back from
+the target disk and compares every byte. On a large image this can take about
+as long as writing it. The second half of the bar advances as data matches.
+Wait for the completion screen before removing the media.
+
 By default the installer places mnOS first in the firmware boot order after
 verifying the written disk. Press `U` during disk selection to leave the
 existing order alone. Other entries and the Secure Boot trust store are

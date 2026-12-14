@@ -101,9 +101,6 @@ bool disk_read_installed_esp(const struct disk_io *io, const struct disk_boot_pl
 bool disk_install_boot(const struct disk_io *io, const void *payload, size_t bytes, bool arm64,
                        const uint8_t guid[16], void (*progress)(unsigned)) {
     uint8_t sector[512], entries[16384], fat[4096];
-    /* Installation is serialized. Keep the bulk buffer off the EFI stack and
-     * avoid tens of thousands of 4 KiB firmware transactions for a full image. */
-    static uint8_t transfer[65536];
     struct disk_boot_plan plan;
     if (!payload || !disk_plan_boot(bytes,&plan) || io->sectors < plan.data_start + MN_MIN_DATA_SECTORS ||
         io->sectors > UINT64_MAX / 512)
@@ -111,16 +108,28 @@ bool disk_install_boot(const struct disk_io *io, const void *payload, size_t byt
     /* Write payload and FAT first. Publish GPT only after all data is flushed. */
     const uint64_t first = plan.payload_start-3;
     unsigned clusters = (unsigned)((bytes + 511) / 512);
-    for (unsigned i = 0; i < clusters; i += sizeof transfer / 512) {
-        size_t n = bytes - (size_t)i * 512;
-        if (n > sizeof transfer)
-            n = sizeof transfer;
-        memset(transfer, 0, sizeof transfer);
-        memcpy(transfer, (const uint8_t *)payload + (size_t)i * 512, n);
-        if (!write(io, first + 3 + i, (unsigned)((n + 511) / 512), transfer))
+    /* raw_write already copies into the firmware's aligned I/O buffer. Only
+     * the final incomplete sector needs staging and zero padding here. */
+    unsigned reported = 0;
+    for (unsigned i = 0; i < clusters;) {
+        const uint8_t *p = (const uint8_t *)payload + (size_t)i * 512;
+        unsigned n = (unsigned)(bytes / 512) - i;
+        if (n > 128)
+            n = 128;
+        if (!n) {
+            memset(sector, 0, sizeof sector);
+            memcpy(sector, p, bytes % 512);
+            p = sector;
+            n = 1;
+        }
+        if (!write(io, first + 3 + i, n, p))
             return false;
-        if (progress && i % 256 == 0)
-            progress(5 + i * 65 / clusters);
+        i += n;
+        unsigned done = i * 96 / clusters;
+        if (progress && done > reported) {
+            reported = done;
+            progress(done);
+        }
     }
     for (unsigned s = 0; s < plan.fat_sectors; s += 8) {
         memset(fat, 0, sizeof fat);
@@ -138,6 +147,11 @@ bool disk_install_boot(const struct disk_io *io, const void *payload, size_t byt
         if (!write(io, MN_ESP_START + 32 + s, 8, fat) ||
             !write(io, MN_ESP_START + 32 + plan.fat_sectors + s, 8, fat))
             return false;
+        unsigned done = 96 + (s + 8) * 3 / plan.fat_sectors;
+        if (progress && done > reported) {
+            reported = done;
+            progress(done);
+        }
     }
     memset(sector, 0, 512);
     directory(sector, "EFI        ", 16, 3, 0);
@@ -242,6 +256,6 @@ bool disk_install_boot(const struct disk_io *io, const void *payload, size_t byt
     if (!write(io, 0, 1, sector) || !io->flush(io->context))
         return false;
     if (progress)
-        progress(80);
+        progress(100);
     return true;
 }

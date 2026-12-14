@@ -185,6 +185,31 @@ static void disk_row(int x, int y, unsigned index, bool selected) {
         rect(x + 729, y + 21, 4, 4, key);
     }
 }
+static void draw_pointer(void) {
+    if (mouse_visible)
+        for (int n = 0; n < 15; n++)
+            rect(mouse_x, mouse_y + n, n / 2 + 1, 1, 0xe2ebf0);
+}
+/* The boot writer owns the first half of the bar. Readback is comparable
+ * in cost to writing on IDE, and must finish before we can report success. */
+static const char *progress_label(unsigned n) {
+    if (!n) return tr("Checking target disk", "正在核对目标磁盘");
+    if (n < 48) return tr("Writing boot files", "正在写入启动文件");
+    if (n < 50) return tr("Writing disk layout", "正在写入磁盘分区");
+    if (n == 50) return tr("Setting up the file system", "正在设置文件系统");
+    if (n < 99) return tr("Reading back and verifying boot files", "正在读回并校验启动文件");
+    return tr("Checking the file system", "正在校验文件系统");
+}
+static void draw_progress(int x, int y) {
+    char number[8];
+    decimal(number, percent);
+    memcpy(number + strlen(number), "%", 2);
+    rect(x, y + 301, 760, 7, 0x2b4050);
+    rect(x, y + 301, 760 * (int)percent / 100, 7, 0x86e8cb);
+    rect(x, y + 328, 760, 54, 0x0b1722);
+    text(x, y + 334, number, 28, 0xeff6fc);
+    text(x + 108, y + 342, progress_label(percent), 18, 0xb1c3d1);
+}
 static void draw(void) {
     if (!pixels)
         return;
@@ -265,12 +290,7 @@ static void draw(void) {
         text(x, y + 119, tr("Keep the installation media and target disk connected.",
                              "请保持安装介质和目标磁盘连接。"), 18, dim);
         disk_row(x, y + ROW_TOP, chosen, true);
-        rect(x, y + 301, 760, 7, 0x2b4050);
-        rect(x, y + 301, 760 * (int)percent / 100, 7, mint);
-        char number[32];
-        decimal(number, percent);
-        memcpy(number + strlen(number), "%", 2);
-        text(x, y + 334, number, 28, ink);
+        draw_progress(x, y);
     } else {
         text(x, y + 72, failed ? tr("Installation stopped", "安装已停止") :
              tr("Installation complete", "安装完成"), 28, failed ? warn : mint);
@@ -291,9 +311,7 @@ static void draw(void) {
         text(x, y + 541, tr("R   Restart       Esc   Return to disk selection",
                              "R   重新启动       Esc   返回磁盘选择"), 18, mint);
     }
-    if (mouse_visible)
-        for (int n = 0; n < 15; n++)
-            rect(mouse_x, mouse_y + n, n / 2 + 1, 1, 0xe2ebf0);
+    draw_pointer();
 }
 static void *allocate(size_t bytes) {
     void *p = NULL;
@@ -307,7 +325,7 @@ static void release(void *p) {
     }
 }
 static bool raw_read(void *context, uint64_t lba, unsigned n, void *p) {
-    if (!storage_read(context, lba, n, bounce))
+    if (!n || n > sizeof bounce / 512 || !storage_read(context, lba, n, bounce))
         return false;
     memcpy(p, bounce, (size_t)n * 512);
     return true;
@@ -328,9 +346,42 @@ static bool fs_write(void *p, uint64_t block, const void *bytes) {
     return block < data_blocks && raw_write(p, data_start + block * 8, 8, bytes);
 }
 static void progress(unsigned n) {
-    if (percent == n) return;
+    if (n <= percent || n >= 100) return;
+    bool announce = n / 10 != percent / 10 || n == 1 || n == 48 || n == 51 || n == 99;
     percent = n;
-    draw();
+    if (pixels) {
+        draw_progress((int)width / 2 - 380, (int)height / 2 - 290);
+        draw_pointer();
+    } else if (announce) {
+        char line[128] = "INSTALL ";
+        decimal(line + 8, percent);
+        size_t pos = strlen(line);
+        memcpy(line + pos, "%  ", 3);
+        const char *label = progress_label(percent);
+        memcpy(line + pos + 3, label, strlen(label) + 1);
+        log_message(line);
+    }
+}
+static void boot_write_progress(unsigned n) {
+    progress(1 + n * 49 / 100);
+}
+static bool verify_boot_files(const struct target *disk, uint64_t first,
+                              const uint8_t *expected, size_t bytes) {
+    if (!bytes) return false;
+    progress(51);
+    /* The synchronous read already filled our aligned buffer. Compare it
+     * in place, before any other operation can reuse it. Count only bytes
+     * actually read and matched, including the final partial sector. */
+    for (size_t at = 0; at < bytes;) {
+        size_t len = bytes - at;
+        if (len > sizeof bounce) len = sizeof bounce;
+        if (!storage_read(disk, first + at / 512, (unsigned)((len + 511) / 512), bounce) ||
+            memcmp(bounce, expected + at, len))
+            return false;
+        at += len;
+        progress(51 + (unsigned)((uint64_t)at * 48 / bytes));
+    }
+    return true;
 }
 static void discover(void) {
     count = chosen = 0;
@@ -383,8 +434,9 @@ static void install(void) {
     uuid[7] = (uuid[7] & 15) | 0x40;
     uuid[8] = (uuid[8] & 63) | 0x80;
     struct disk_io raw = {b, b->sectors, raw_read, raw_write, flush};
+    progress(1);
     ok = disk_install_boot(&raw, system_payload, (size_t)(system_payload_end - system_payload),
-                           storage.arm64, uuid, progress);
+                           storage.arm64, uuid, boot_write_progress);
     struct mnfs fs = {0};
     struct disk_boot_plan plan;
     if(!disk_plan_boot((size_t)(system_payload_end-system_payload),&plan))ok=false;
@@ -408,17 +460,9 @@ static void install(void) {
     if (ok)
         ok = flush(b) && disk_data_partition(&raw, &start, &length) && start == data_start &&
              disk_read_installed_esp(&raw, &plan, uuid, esp_guid);
-    /* Verify every installed boot byte, not just a successful write return. */
-    static uint8_t verify[65536];
-    size_t payload_size = system_payload_end - system_payload;
-    for (size_t at = 0; ok && at < payload_size; at += sizeof verify) {
-        size_t len = payload_size - at;
-        if (len > sizeof verify)
-            len = sizeof verify;
-        ok = raw_read(b, plan.payload_start + at / 512, (unsigned)((len + 511) / 512),
-                      verify) &&
-             !memcmp(verify, system_payload + at, len);
-    }
+    if (ok)
+        ok = verify_boot_files(b, plan.payload_start, system_payload,
+                               (size_t)(system_payload_end - system_payload));
     if (ok) {
         struct mnfs check = {0};
         ok = mnfs_mount(&check, &io, false) == MN_OK;
@@ -436,7 +480,7 @@ static void install(void) {
     message = ok ? tr("Boot files and storage verified.", "启动文件和文件系统已校验。") :
                    tr("Disk write or verification failed. Do not use this installation.",
                       "磁盘写入或校验失败。请勿使用本次安装的系统。");
-    percent = 100;
+    if (ok) percent = 100;
     stage = 3;
     log_message(ok ? "INSTALL PASS: GPT, FAT32 boot payload readback and MNFS mount verified."
                    : "INSTALL FAIL: disk write/readback.");
