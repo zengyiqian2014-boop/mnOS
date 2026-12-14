@@ -90,7 +90,13 @@ memory-tests: build/host/string.o
 	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined tests/memory_ops.c $< -o build/memory-ops-test
 	./build/memory-ops-test
 
-host-tests: uvc-tests memory-tests build/host/monocypher.o
+.PHONY: installer-storage-test
+installer-storage-test:
+	mkdir -p build
+	$(CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinstaller tests/installer_storage.c installer/storage.c -o build/installer-storage-test
+	./build/installer-storage-test
+
+host-tests: uvc-tests memory-tests installer-storage-test build/host/monocypher.o
 	mkdir -p build
 	sh vendor/verify.sh
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -Iinclude -D_WIN32 -c src/stack_guard.c -o build/host/cookie.o

@@ -83,7 +83,7 @@ for arch in $ARCHES; do
         *) attach "$out/system.unsigned.efi" "$kernel_sig" "$out/$efi" ;;
     esac
     objects=$extra
-    for source in installer/main.c src/string.c src/mnfs.c src/disk_layout.c src/text.c assets/installer-font.c; do
+    for source in installer/main.c installer/storage.c src/string.c src/mnfs.c src/disk_layout.c src/text.c assets/installer-font.c; do
         object="$out/$(basename "$source" .c).obj"
         clang-19 --target="$target" $flags -c "$source" -o "$object"
         objects="$objects $object"

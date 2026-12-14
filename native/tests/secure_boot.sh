@@ -62,13 +62,17 @@ deny verify "$tmp/modified.iso" "$cert"
 echo "NATIVE VERIFIED MEDIA PASS $arch separate signatures, mismatched identity and changed bytes rejected"
 run() {
     timeout 360 "$tmp/vm" "$arch" "$image" "$1" "$tmp" "$2"
-    if [[ $2 != install ]]; then rm -rf -- "${tmp:?}/$2"; fi
+    if [[ $2 != install && $2 != usb-install ]]; then rm -rf -- "${tmp:?}/$2"; fi
 }
-run "$tmp/trusted.fd" install
-mcopy -i "$tmp/install/disk.img@@1048576" "::EFI/BOOT/$efi" "$tmp/on-disk.efi"
-cmp "$tmp/on-disk.efi" "$out/$efi"
-sbverify --cert "$cert" "$tmp/on-disk.efi"
-echo "NATIVE VERIFIED PAYLOAD PASS $arch installed boot file matches the signed original"
+for medium in install usb-install; do
+    run "$tmp/trusted.fd" "$medium"
+    mcopy -i "$tmp/$medium/disk.img@@1048576" "::EFI/BOOT/$efi" "$tmp/$medium.efi"
+    cmp "$tmp/$medium.efi" "$out/$efi"
+    sbverify --cert "$cert" "$tmp/$medium.efi"
+    echo "NATIVE VERIFIED PAYLOAD PASS $arch $medium installed boot file matches the signed original"
+done
+cp "$tmp/usb-installer.ppm" "$tmp/usb-desktop.ppm" "$out/"
+rm -rf -- "${tmp:?}/usb-install"
 run "$tmp/foreign.fd" installer-rejected
 run "$tmp/foreign.fd" system-rejected
 run "$vars" installer-off

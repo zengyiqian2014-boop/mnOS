@@ -12,7 +12,8 @@ int main(int argc, char **argv) {
         const auto iso = fs::canonical(argv[2]), vars = fs::canonical(argv[3]);
         const auto base = fs::canonical(argv[4]);
         const auto work = base / scenario;
-        require(scenario == "install" || scenario == "installer-off" || scenario == "system-off" ||
+        const bool usb = scenario == "usb-install";
+        require(scenario == "install" || usb || scenario == "installer-off" || scenario == "system-off" ||
                 scenario == "installer-rejected" || scenario == "system-rejected", "unknown case");
         require(fs::create_directory(work), "test directory exists");
         const bool installed = scenario.rfind("system-", 0) == 0;
@@ -24,11 +25,18 @@ int main(int argc, char **argv) {
             fs::resize_file(disk, 256ULL << 20);
         }
         fs::copy_file(vars, work / "vars.fd");
-        if (scenario == "install") {
+        if (scenario == "install" || usb) {
             {
-                VM vm(work, work, arch, 0, {}, iso);
+                VM vm(work, work, arch, 0, {}, iso, usb);
                 vm.wait("mnOS: Secure Boot enforced.");
                 vm.wait("INSTALLER READY");
+                if (usb) {
+                    vm.screenshot(base / "usb-installer.ppm");
+                    vm.wait("INSTALL CONFIRM", vm.send("\r"));
+                    vm.wait("INSTALL REFUSED", vm.send("ERASEX\r"), 15);
+                    vm.wait("INSTALL CANCELLED", vm.send("\033"));
+                    vm.wait("INSTALLER READY", vm.send("r"));
+                }
                 vm.wait("INSTALL CONFIRM", vm.send("\r"));
                 vm.wait("INSTALL PASS", vm.send("ERASE\r"));
             }
@@ -37,7 +45,7 @@ int main(int argc, char **argv) {
                 vm.wait("mnOS: Secure Boot enforced.");
                 vm.wait("FILESYSTEM: installed GPT / MNFS partition found");
                 vm.login(true);
-                vm.screenshot(base / "verified-desktop.ppm");
+                vm.screenshot(base / (usb ? "usb-desktop.ppm" : "verified-desktop.ppm"));
                 vm.page_key("f5", 4);
                 auto mark = vm.send("kernel security\n");
                 vm.wait("Session privilege: ordinary user", mark);

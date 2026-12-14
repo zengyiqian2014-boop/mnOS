@@ -91,7 +91,7 @@ bool disk_install_boot(const struct disk_io *io, const void *payload, size_t byt
      * avoid tens of thousands of 4 KiB firmware transactions for a full image. */
     static uint8_t transfer[65536];
     struct disk_boot_plan plan;
-    if (!payload || !disk_plan_boot(bytes,&plan) || io->sectors < plan.data_start + 32768 ||
+    if (!payload || !disk_plan_boot(bytes,&plan) || io->sectors < plan.data_start + MN_MIN_DATA_SECTORS ||
         io->sectors > UINT64_MAX / 512)
         return false;
     /* Write payload and FAT first. Publish GPT only after all data is flushed. */

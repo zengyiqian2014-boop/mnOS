@@ -113,7 +113,8 @@ struct VM {
     std::string output;
     fs::path log;
     VM(const fs::path &build, const fs::path &work, const std::string &arch, unsigned phase,
-       const std::vector<std::string> &extra = {}, const fs::path &verified_media = {})
+       const std::vector<std::string> &extra = {}, const fs::path &verified_media = {},
+       bool usb_install = false)
         : log(build / ("desktop-" + arch + "-" + std::to_string(phase) + ".log")) {
         std::ofstream(log).close();
         auto disk = work / "disk.img", vars = work / "vars.fd",
@@ -173,12 +174,22 @@ struct VM {
             a.push_back("-L"); a.push_back(data);
         }
         if (phase == 0) {
-            a.push_back("-cdrom");
-            a.push_back(secure ? verified_media.string() :
-                        (build / (std::string("mnOS-0.4-desktop-installer") +
-                         (std::getenv("MNOS_TEST_LITE") ? "-lite-" : "-") + arch + ".iso")).string());
-            a.push_back("-boot");
-            a.push_back("order=d");
+            const auto iso = secure ? verified_media :
+                build / (std::string("mnOS-0.4-desktop-installer") +
+                         (std::getenv("MNOS_TEST_LITE") ? "-lite-" : "-") + arch + ".iso");
+            if (usb_install) {
+                // A raw write leaves space after the ISO. Only the USB device
+                // has a boot index, so firmware can skip the internal disk.
+                auto stick = work / "stick.img";
+                require(fs::file_size(iso) < (8ULL << 30), "USB fixture size");
+                fs::copy_file(iso, stick);
+                fs::resize_file(stick, 8ULL << 30);
+                a.insert(a.end(), {"-device", "qemu-xhci,id=fixtureusb", "-drive",
+                    "file=" + stick.string() + ",format=raw,if=none,id=stick,snapshot=on",
+                    "-device", "usb-storage,removable=on,bus=fixtureusb.0,drive=stick,bootindex=1"});
+            } else {
+                a.insert(a.end(), {"-cdrom", iso.string(), "-boot", "order=d"});
+            }
         }
         // Accelerate the development VM when available. This executes the
         // original mnOS host on a CPU; its RV64 Linux guest still uses our
@@ -493,12 +504,15 @@ int main(int argc, char **argv) {
         std::ofstream(work / "disk.img").close();
         fs::resize_file(work / "disk.img", std::getenv("MNOS_TEST_LINUX_GUEST") ? (16ULL << 30) : (256ULL << 20));
         {
-            VM vm(build, work, arch, 0);
+            VM vm(build, work, arch, 0, {}, {}, std::getenv("MNOS_TEST_USB_INSTALL") != nullptr);
             vm.wait("INSTALLER READY");
             vm.screenshot(build / (arch + "-installer.ppm"));
+            vm.wait("INSTALLER READY", vm.send("r"));
             auto m = vm.send("\r");
             vm.wait("INSTALL CONFIRM", m);
-            m = vm.send("no\r\033");
+            vm.wait("INSTALL REFUSED", vm.send("no\r"), 15);
+            vm.wait("INSTALL REFUSED", vm.send("\b\bERASEX\r"), 15);
+            m = vm.send("\033");
             vm.wait("INSTALL CANCELLED", m);
             std::ifstream empty(work / "disk.img", std::ios::binary);
             char block[65536];

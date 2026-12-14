@@ -9,6 +9,7 @@
 #define MN_ESP_START 2048ULL
 #define MN_ESP_SECTORS 131072ULL
 #define MN_DATA_START (MN_ESP_START + MN_ESP_SECTORS)
+#define MN_MIN_DATA_SECTORS 32768ULL
 struct disk_io {
     void *context;
     uint64_t sectors;

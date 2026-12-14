@@ -4,42 +4,20 @@
  * No Linux, shell, Python, network or external installer runs in this image. */
 #include "disk_layout.h"
 #include "efi.h"
+#include "storage.h"
 #include "mnfs.h"
 #include "font.h"
 extern const uint8_t system_payload[], system_payload_end[];
-struct media {
-    uint32_t id;
-    uint8_t removable, present, logical, readonly, caching;
-    uint32_t blocksize, align;
-    uint64_t last;
-};
-struct block {
-    uint64_t revision;
-    struct media *media;
-    void *reset;
-    status (*read)(void *, uint32_t, uint64_t, size_t, void *);
-    status (*write)(void *, uint32_t, uint64_t, size_t, const void *);
-    status (*flush)(void *);
-};
-struct path_node {
-    uint8_t type, sub;
-    uint16_t size;
-};
-struct target {
-    struct block *block;
-    void *handle;
-};
-static const struct guid block_guid = {
-    0x964e5b21, 0x6459, 0x11d2, {0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-static const struct guid path_guid = {
-    0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const struct guid rng_guid = {
     0x3152bca5, 0xeade, 0x433d, {0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44}};
 static struct system_table *system;
 bool mnos_efi_verified;
 static struct services *bs;
 static void *self;
+static struct storage storage;
 static struct target targets[16];
+enum { VISIBLE_ROWS = 4 };
+static bool too_long;
 static unsigned count, chosen, stage, percent;
 static struct gop *video;
 static uint32_t *pixels;
@@ -87,6 +65,43 @@ static void decimal(char *p, uint64_t n) {
     while (k)
         p[i++] = b[--k];
     p[i] = 0;
+}
+static unsigned first_row(void) {
+    return (chosen / VISIBLE_ROWS) * VISIBLE_ROWS;
+}
+/* Maximum length is under 80 ASCII bytes, including the largest capacity
+ * and MMIO address. The same text identifies the disk on both screens. */
+static void disk_label(char line[100], unsigned index) {
+    const struct target *t = &targets[index];
+    memcpy(line, "Disk ", 5);
+    decimal(line + 5, index + 1);
+    size_t pos = strlen(line);
+    memcpy(line + pos, "   /   ", 7);
+    decimal(line + pos + 7, t->sectors / 2048);
+    pos = strlen(line);
+    memcpy(line + pos, " MiB   /   ", 11);
+    pos += 11;
+    if (storage.arm64) {
+        memcpy(line + pos, "VirtIO MMIO", 12);
+        if (t->location) {
+            pos += 11;
+            memcpy(line + pos, " 0x", 3);
+            pos += 3;
+            unsigned shift = 60;
+            while (shift && !(t->location >> shift)) shift -= 4;
+            for (;;) {
+                line[pos++] = "0123456789ABCDEF"[(t->location >> shift) & 15];
+                if (!shift) break;
+                shift -= 4;
+            }
+            line[pos] = 0;
+        }
+    } else {
+        const char *channel = t->location >= 2 ? "IDE secondary " : "IDE primary ";
+        const char *unit = t->location & 1 ? "slave" : "master";
+        memcpy(line + pos, channel, strlen(channel));
+        memcpy(line + pos + strlen(channel), unit, strlen(unit) + 1);
+    }
 }
 static void log_message(const char *s) {
     uint16_t out[256];
@@ -150,32 +165,39 @@ static void draw(void) {
 #endif
     if (stage == 0) {
         text(x, y + 155, "Choose the target disk", 18, 0xe2ebf0);
-        for (unsigned i = 0; i < count && i < 5; i++) {
-            int yy = y + 198 + (int)i * 46;
+        unsigned first = first_row();
+        for (unsigned i = first; i < count && i < first + VISIBLE_ROWS; i++) {
+            int yy = y + 198 + (int)(i - first) * 46;
             rect(x, yy, 760, 40, i == chosen ? 0x31544d : 0x1f303e);
-            char line[100] = "Disk ";
-            decimal(line + 5, i + 1);
-            size_t n = strlen(line);
-            memcpy(line + n, "   /   ", 8);
-            decimal(line + n + 7, (targets[i].block->media->last + 1) / 2048);
-            n = strlen(line);
-            memcpy(line + n, " MiB   /   512-byte sectors", 27);
+            char line[100];
+            disk_label(line, i);
             text(x + 12, yy + 3, line, 18, 0xe2ebf0);
         }
-        if (!count)
-            text(x, y + 210, "No supported writable disk found (minimum 80 MiB).", 18, 0xe9bb73);
-        text(x, y + 453, "Up / Down select    Enter install    B try without installing", 18,
-             0x83d5bc);
+        if (!count) {
+            text(x, y + 210, "No supported writable disk found.", 18, 0xe9bb73);
+            text(x, y + 256, storage.arm64 ? "Use a VirtIO MMIO disk with 512-byte sectors."
+                                           : "Use a legacy IDE disk with 512-byte sectors.", 18, 0xe2ebf0);
+            char minimum[64] = "Minimum size  ";
+            decimal(minimum + 14, (storage.minimum + 2047) / 2048);
+            memcpy(minimum + strlen(minimum), " MiB", 5);
+            text(x, y + 302, minimum, 18, 0xe2ebf0);
+        } else {
+            rect(x, y + 402, 230, 36, 0x31544d);
+            text(x + 15, y + 404, "Review target", 18, 0xe2ebf0);
+            text(x + 260, y + 404, "Up / Down select    Enter review", 18, 0x9aacba);
+        }
+        text(x, y + 453, "R rescan disks    B try without installing", 18, 0x83d5bc);
         text(x, y + 495, "A confirmation is required before any disk is changed.", 18, 0x9aacba);
     } else if (stage == 1) {
         text(x, y + 165, "Erase the selected disk and install mnOS?", 28, 0xe9bb73);
-        char label[80] = "Selected disk ";
-        decimal(label + 14, chosen + 1);
+        char label[100];
+        disk_label(label, chosen);
         text(x, y + 222, label, 18, 0xe2ebf0);
         text(x, y + 265, "All data on this disk will be removed. Other disks stay untouched.", 18,
              0xe2ebf0);
         rect(x, y + 317, 760, 54, 0x1f303e);
-        text(x + 15, y + 326, used ? confirm : "Type ERASE to confirm", 18, 0x83d5bc);
+        text(x + 15, y + 326, too_long ? "Invalid entry. Press Backspace to clear." :
+             used ? confirm : "Type ERASE to confirm", 18, too_long ? 0xe9bb73 : 0x83d5bc);
         text(x, y + 402, "Enter confirm    Esc go back", 18, 0x9aacba);
     } else if (stage == 2) {
         text(x, y + 185, "Installing native mnOS", 28, 0xe2ebf0);
@@ -197,10 +219,6 @@ static void draw(void) {
         }
         text(x, y + 422, "R restart    Esc return to disk selection", 18, 0x83d5bc);
     }
-    if (stage == 0) {
-        rect(x, y + 402, 230, 36, 0x31544d);
-        text(x + 15, y + 404, "Continue to install", 18, 0xe2ebf0);
-    }
     text(x, y + 558, "mnOS Native Edition   /   Original host kernel and desktop", 18, 0x617f91);
     if (mouse_visible)
         for (int n = 0; n < 15; n++)
@@ -218,24 +236,19 @@ static void release(void *p) {
     }
 }
 static bool raw_read(void *context, uint64_t lba, unsigned n, void *p) {
-    struct block *b = context;
-    if (!n || n > 128 || lba > b->media->last || n - 1 > b->media->last - lba)
-        return false;
-    if (b->read(b, b->media->id, lba, (size_t)n * 512, bounce))
+    if (!storage_read(context, lba, n, bounce))
         return false;
     memcpy(p, bounce, (size_t)n * 512);
     return true;
 }
 static bool raw_write(void *context, uint64_t lba, unsigned n, const void *p) {
-    struct block *b = context;
-    if (!n || n > 128 || lba > b->media->last || n - 1 > b->media->last - lba)
+    if (!n || n > sizeof bounce / 512)
         return false;
     memcpy(bounce, p, (size_t)n * 512);
-    return !b->write(b, b->media->id, lba, (size_t)n * 512, bounce);
+    return storage_write(context, lba, n, bounce);
 }
 static bool flush(void *p) {
-    struct block *b = p;
-    return !b->flush(b);
+    return storage_flush(p);
 }
 static bool fs_read(void *p, uint64_t block, void *bytes) {
     return block < data_blocks && raw_read(p, data_start + block * 8, 8, bytes);
@@ -248,82 +261,18 @@ static void progress(unsigned n) {
     percent = n;
     draw();
 }
-static bool source_disk(void *source, void *target) {
-    status (*handle)(void *, const struct guid *, void **) = (void *)bs->fn[16];
-    struct path_node *a = NULL, *b = NULL;
-    if (handle(source, &path_guid, (void **)&a) || handle(target, &path_guid, (void **)&b))
-        return true;
-    size_t n = 0;
-    while (b->type != 0x7f) {
-        if (b->size < 4 || b->size > 1024 || n + b->size > 4096)
-            return true;
-        n += b->size;
-        b = (void *)((uint8_t *)b + b->size);
-    }
-    size_t m = 0;
-    while (a->type != 0x7f) {
-        if (a->size < 4 || a->size > 1024 || m + a->size > 4096)
-            return true;
-        m += a->size;
-        a = (void *)((uint8_t *)a + a->size);
-    }
-    void *ap = NULL, *bp = NULL;
-    handle(source, &path_guid, &ap);
-    handle(target, &path_guid, &bp);
-    return m >= n && !memcmp(ap, bp, n);
-}
-static bool native_target(void *device) {
-    /* Firmware may expose storage for which the native kernel has no driver.
-     * Refuse installation there instead of creating an unbootable system. */
-    status (*handle)(void *, const struct guid *, void **) = (void *)bs->fn[16];
-    struct path_node *p = NULL;
-    if (handle(device, &path_guid, (void **)&p) || !p)
-        return false;
-    size_t bytes = 0;
-    bool supported = false;
-    while (p->type != 0x7f) {
-        if (p->size < 4 || p->size > 1024 || bytes + p->size > 4096)
-            return false;
-#ifdef __aarch64__
-        const struct guid mmio = {
-            0x837dca9e, 0xe874, 0x4d82, {0xb2, 0x9a, 0x23, 0xfe, 0x0e, 0x23, 0xd1, 0xe2}};
-        if (p->type == 1 && p->sub == 4 && p->size >= 20 && !memcmp((uint8_t *)p + 4, &mmio, 16))
-            supported = true;
-#else
-        if (p->type == 3 && p->sub == 1 && p->size >= 8)
-            supported = true;
-#endif
-        bytes += p->size;
-        p = (void *)((uint8_t *)p + p->size);
-    }
-    return supported;
-}
 static void discover(void) {
-    status (*handles)(uint32_t, const struct guid *, void *, size_t *, void ***) =
-        (void *)bs->fn[36];
-    status (*handle)(void *, const struct guid *, void **) = (void *)bs->fn[16];
-    struct loaded_image *loaded = NULL;
     count = chosen = 0;
     struct disk_boot_plan plan;
-    if(!disk_plan_boot((size_t)(system_payload_end-system_payload),&plan))return;
-    if (handle(self, &loaded_guid, (void **)&loaded) || !loaded)
+    if (!disk_plan_boot((size_t)(system_payload_end - system_payload), &plan))
         return;
-    size_t n = 0;
-    void **list = NULL;
-    if (handles(2, &block_guid, NULL, &n, &list))
-        return;
-    for (size_t i = 0; i < n && count < 16; i++) {
-        struct block *b = NULL;
-        if (handle(list[i], &block_guid, (void **)&b) || !b || !b->media)
-            continue;
-        struct media *m = b->media;
-        if (!m->present || m->readonly || m->logical || m->blocksize != 512 || m->align > 4096 ||
-            m->last < plan.data_start + 32768 || source_disk(loaded->device, list[i]) ||
-            !native_target(list[i]))
-            continue;
-        targets[count++] = (struct target){b, list[i]};
-    }
-    release(list);
+    storage.bs = bs;
+    storage.image = self;
+#ifdef __aarch64__
+    storage.arm64 = true;
+#endif
+    storage.minimum = plan.data_start + MN_MIN_DATA_SECTORS;
+    count = (unsigned)storage_list(&storage, targets, sizeof targets / sizeof targets[0]);
     log_message(count ? "INSTALLER READY: choose disk; Enter; type ERASE; Enter."
                       : "INSTALLER: no writable supported target disk.");
 }
@@ -331,7 +280,16 @@ static void install(void) {
     stage = 2;
     percent = 0;
     draw();
-    struct block *b = targets[chosen].block;
+    struct target *b = &targets[chosen];
+    if (!storage_confirm(&storage, b, bounce)) {
+        failed = true;
+        stage = 3;
+        memcpy(message, "Disk changed or unavailable. Esc to rescan.",
+               sizeof "Disk changed or unavailable. Esc to rescan.");
+        log_message("INSTALL STOP: disk changed or unavailable. No disk writes.");
+        draw();
+        return;
+    }
     uint8_t uuid[16];
     struct rng {
         void *info;
@@ -345,23 +303,19 @@ static void install(void) {
      * a cryptographic RNG inside the kernel. */
     if (!ok) {
         memcpy(uuid, "MNOS-INSTALL-001", 16);
-        memcpy(uuid + 8, &b->media->last, 8);
+        uint64_t last = b->sectors - 1;
+        memcpy(uuid + 8, &last, 8);
     }
     uuid[7] = (uuid[7] & 15) | 0x40;
     uuid[8] = (uuid[8] & 63) | 0x80;
-    struct disk_io raw = {b, b->media->last + 1, raw_read, raw_write, flush};
-#ifdef __aarch64__
-    const bool arm64 = true;
-#else
-    const bool arm64 = false;
-#endif
+    struct disk_io raw = {b, b->sectors, raw_read, raw_write, flush};
     ok = disk_install_boot(&raw, system_payload, (size_t)(system_payload_end - system_payload),
-                           arm64, uuid, progress);
+                           storage.arm64, uuid, progress);
     struct mnfs fs = {0};
     struct disk_boot_plan plan;
     if(!disk_plan_boot((size_t)(system_payload_end-system_payload),&plan))ok=false;
     data_start=ok?plan.data_start:0;
-    data_blocks = ok?(b->media->last + 1 - 34 - data_start) / 8:0;
+    data_blocks = ok?(b->sectors - 34 - data_start) / 8:0;
     struct mnfs_io io = {b, data_blocks, fs_read, fs_write, flush, allocate, release};
     if (ok)
         ok = mnfs_format(&fs, &io) == MN_OK;
@@ -512,8 +466,12 @@ status efi_main(void *image, struct system_table *s) {
             mouse_visible = true;
             int x = (int)width / 2 - 380, y = (int)height / 2 - 290;
             if (down && !mouse_down && stage == 0 && mouse_x >= x && mouse_x < x + 760) {
-                if (mouse_y >= y + 198 && mouse_y < y + 198 + 46 * (int)(count < 5 ? count : 5))
-                    chosen = (unsigned)(mouse_y - y - 198) / 46;
+                if (mouse_y >= y + 198 && mouse_y < y + 198 + 46 * VISIBLE_ROWS) {
+                    unsigned delta = (unsigned)(mouse_y - y - 198);
+                    unsigned row = first_row() + delta / 46;
+                    if (row < count && delta % 46 < 40)
+                        chosen = row;
+                }
                 if (mouse_x < x + 230 && mouse_y >= y + 402 && mouse_y < y + 438 && count) {
                     k.unicode = '\r';
                     key_ready = true;
@@ -533,10 +491,13 @@ status efi_main(void *image, struct system_table *s) {
                 chosen--;
             else if (k.scan == 2 && chosen + 1 < count)
                 chosen++;
+            else if (c == 'r' || c == 'R')
+                discover();
             else if (c == 'b' || c == 'B')
                 start_desktop();
             else if (c == '\r' && count) {
                 stage = 1;
+                too_long = false;
                 used = 0;
                 confirm[0] = 0;
                 log_message("INSTALL CONFIRM: type ERASE then Enter. Esc cancels without writing.");
@@ -547,13 +508,24 @@ status efi_main(void *image, struct system_table *s) {
                 used = 0;
                 log_message("INSTALL CANCELLED: no disk writes.");
             } else if (c == '\b') {
-                if (used)
+                if (too_long) {
+                    too_long = false;
+                    used = 0;
+                    confirm[0] = 0;
+                } else if (used)
                     confirm[--used] = 0;
-            } else if (c == '\r' && used == 5 && !memcmp(confirm, "ERASE", 5))
-                install();
-            else if (c >= 32 && c < 127 && used < 5) {
-                confirm[used++] = c;
-                confirm[used] = 0;
+            } else if (c == '\r') {
+                if (!too_long && used == 5 && !memcmp(confirm, "ERASE", 5))
+                    install();
+                else
+                    log_message("INSTALL REFUSED: confirmation must match exactly.");
+            } else if (k.unicode >= 32) {
+                if (used == 5 || k.unicode >= 127)
+                    too_long = true;
+                else if (!too_long) {
+                    confirm[used++] = c;
+                    confirm[used] = 0;
+                }
             }
         } else if (stage == 3) {
             if (c == 'r' || c == 'R')
