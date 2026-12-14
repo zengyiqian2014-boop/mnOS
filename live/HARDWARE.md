@@ -16,7 +16,8 @@ compatibility work; it also does not establish support for untested hardware.
 | `installer-amd64.iso` | x86_64 VM or PC, BIOS/UEFI | Original x86_64 kernel |
 | `installer-arm64.iso` | AArch64 VM or UEFI machine with Linux-supported firmware | Original ARM64 kernel |
 
-Installation and applications run on the signed Debian Linux kernel. The
+The ordinary Linux installer requires Secure Boot off. It uses Debian Linux.
+For an owner-signed UEFI installer see [verified media](secure-media/README.md). The
 architecture-matched original kernel is a separate experimental entry requiring
 Secure Boot to be off. The new installer is tested through installation and
 no-ISO disk boot using UEFI, plus amd64 BIOS. Secure Boot results from older live

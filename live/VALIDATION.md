@@ -1,5 +1,12 @@
 # Validation record
 
+## Reading historical boot results
+
+Entries below describe the listed revisions. Earlier Secure Boot results
+record whether a signed Linux loader reached login. They provide no evidence
+of authentication for external live files. Current signed installer tests
+are documented in [verified media](secure-media/README.md).
+
 ## Installer preview.2 — 2026-10-16
 
 The complete installation media were validated in

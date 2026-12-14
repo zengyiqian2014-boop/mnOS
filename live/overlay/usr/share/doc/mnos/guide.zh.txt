@@ -44,8 +44,8 @@ update/install/remove/upgrade。保留签名校验、依赖解析及 APT 的确�
 
 UTM 先使用 QEMU 后端：取消“使用 Apple 虚拟化”，ARM64 主机运行 ARM64
 来宾仍可在 QEMU 设置中启用 HVF CPU 加速。Apple Virtualization.framework
-与 QEMU/HVF 是不同后端，前者目前未验证。原生内核未签名，需要关闭
-Secure Boot；Linux 工具入口使用 Debian 的签名引导链。
+与 QEMU/HVF 是不同后端，前者目前未验证。普通安装盘和原生内核需关闭 Secure Boot。
+管理员签名的 Linux 安装盘需要固件信任对应证书，并单独验证整张 ISO 的签名。
 
 原生参考文档和源码：/usr/src/mnos-native，不表示其内核正在本版运行。
 本版安装后的系统和用户文件使用 ext4；Native Edition 使用独立的 MNFS 格式。

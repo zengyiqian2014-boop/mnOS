@@ -51,5 +51,6 @@ mnos rollback VERSION: restore retained component versions, not disk snapshots
 
 In UTM use the QEMU backend. Apple Virtualization.framework is a separate backend
 and is not currently verified. QEMU on a matching ARM64 Mac can use HVF CPU
-acceleration. Native Edition requires Secure Boot off; Linux Edition uses the
-Debian signed boot chain. This Linux installation uses ext4; Native uses MNFS.
+acceleration. Ordinary installers and Native Edition require Secure Boot off.
+An owner-signed Linux installer requires an enrolled UEFI key and an independent
+ISO signature. Linux uses ext4. Native uses MNFS.

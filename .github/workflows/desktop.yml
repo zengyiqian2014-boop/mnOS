@@ -112,10 +112,16 @@ jobs:
         if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
         run: |
           mkdir -p live/out/boot-${{ matrix.profile }}-${{ matrix.arch }}
-          docker run --rm --init --network none -v "$PWD/live/tests:/tests:ro" \
-            -v "$PWD/live/out:/out" mnos-live-builder \
-            python3 /tests/boot.py "/out/mnOS-2.0-preview-${{ matrix.profile }}-${{ matrix.arch }}.iso" \
-            --arch "${{ matrix.arch }}" --output "/out/boot-${{ matrix.profile }}-${{ matrix.arch }}"
+          # These are ordinary Linux images. Verified media uses a separate
+          # offline signer and firmware tests in verified-media.yml.
+          modes=(uefi)
+          if [[ '${{ matrix.arch }}' == amd64 ]]; then modes+=(bios); fi
+          for mode in "${modes[@]}"; do
+            docker run --rm --init --network none -v "$PWD/live/tests:/tests:ro" \
+              -v "$PWD/live/out:/out" mnos-live-builder \
+              python3 /tests/boot.py "/out/mnOS-2.0-preview-${{ matrix.profile }}-${{ matrix.arch }}.iso" \
+              --arch "${{ matrix.arch }}" --mode "$mode" --output "/out/boot-${{ matrix.profile }}-${{ matrix.arch }}"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: mnOS-desktop-${{ matrix.profile }}-${{ matrix.arch }}

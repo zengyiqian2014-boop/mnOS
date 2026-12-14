@@ -3,6 +3,7 @@ dbus
 udev
 live-boot
 initramfs-tools
+busybox-static
 sudo
 libcap2-bin
 iw

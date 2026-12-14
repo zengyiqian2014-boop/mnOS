@@ -1,5 +1,11 @@
 # Unified offline installer
 
+Ordinary images require Secure Boot off. Their checksum detects file damage.
+If your deployment requires verified boot, use the [owner-signed UEFI
+installer](secure-media/README.md) and verify the complete ISO with an
+independently obtained public key. An approved ISO is specific to one CPU
+architecture. Enrolling a key is an explicit firmware administration task.
+
 The Linux Edition installer offers English and Simplified Chinese before account
 creation. The selected language is written to the installed system; mnOS help
 uses that locale by default (`help -en` / `help -cn` override it). Application
