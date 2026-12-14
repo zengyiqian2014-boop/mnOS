@@ -40,8 +40,6 @@ update-cracklib
 fi
 chmod 440 /etc/sudoers.d/50-mnos
 chmod 755 /usr/lib/mnos/first-boot /usr/lib/mnos/wallpaper /usr/bin/mnos-center /usr/bin/mnos-security-check
-chmod 755 /usr/lib/mnos/installer /usr/lib/mnos/start-installer /usr/lib/mnos/install-system /usr/lib/mnos/installer-session
-chmod 755 /usr/lib/mnos/account-preflight
 /usr/lib/mnos/install-system --check-environment
 chmod 755 /usr/bin/mnos-help /usr/bin/mnos-tools
 ln -sf mnos-help /usr/bin/help

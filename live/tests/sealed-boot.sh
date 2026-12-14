@@ -10,18 +10,35 @@ work=$(mktemp -d)
 keys=$(mktemp -d /dev/shm/mnos-fixture.XXXXXXXX)
 trap 'rm -rf "$work" "$keys"' EXIT
 cd "$work"
+# Exercise the same post-overlay step used by both image builders. Start with
+# non-executable files, even when the source checkout preserves execute bits.
+mkdir -p layout/{bin,usr/lib/mnos,usr/share/mnos,etc/lightdm/lightdm.conf.d}
+install -m755 /usr/bin/busybox layout/bin/busybox
+for name in sh chmod sed rm; do ln -s busybox "layout/bin/$name"; done
+printf 'user-session=mnos\n' > layout/etc/lightdm/lightdm.conf.d/qa.conf
+touch layout/usr/lib/mnos/installer
+for edition in full lite; do
+    install -m644 "$here"/overlay/usr/lib/mnos/* layout/usr/lib/mnos/
+    chmod 644 layout/usr/lib/mnos/installer
+    chroot layout /bin/sh /usr/lib/mnos/apply-flavor "$edition"
+    test "$(cat layout/usr/share/mnos/flavor)" = "$edition"
+    for file in installer start-installer install-system installer-session account-preflight verify-install-media; do
+        test "$(stat -c %a "layout/usr/lib/mnos/$file")" = 755
+    done
+    echo "INSTALLER FILES PASS $edition normalized overlay"
+done
 case "$arch" in
     amd64)
         target=x86_64-efi
         template=/usr/share/OVMF/OVMF_VARS_4M.fd
         firmware=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
-        qemu=(qemu-system-x86_64 -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on)
+        qemu=(qemu-system-x86_64 -machine 'q35,smm=on' -global 'driver=cfi.pflash01,property=secure,value=on')
         ;;
     arm64)
         target=arm64-efi
         template=/usr/share/AAVMF/AAVMF_VARS.fd
         firmware=/usr/share/AAVMF/AAVMF_CODE.secboot.fd
-        qemu=(qemu-system-aarch64 -machine virt,gic-version=3)
+        qemu=(qemu-system-aarch64 -machine 'virt,gic-version=3')
         ;;
     *) exit 2 ;;
 esac
@@ -35,7 +52,7 @@ virt-fw-vars -i "$template" -o enrolled.fd --enroll-cert "$MNOS_EFI_CERT" --no-m
 mkdir -p input/{live,boot/grub} rootfs/{bin,sbin,usr/lib/mnos,proc,sys,dev,run,root,tmp,etc}
 cp "${TEST_BUSYBOX:-/usr/bin/busybox}" rootfs/bin/
 for name in sh cat grep cmp sha256sum; do ln -s busybox "rootfs/bin/$name"; done
-install -m 755 "$here/overlay/usr/lib/mnos/verify-install-media" rootfs/usr/lib/mnos/
+cp -p layout/usr/lib/mnos/verify-install-media rootfs/usr/lib/mnos/
 cat >rootfs/sbin/init <<'INIT'
 #!/bin/sh
 export PATH=/bin
@@ -104,7 +121,7 @@ boot() {
     local name=$1 image=$2 vars=$3 expected=$4 status=0
     local -a drive
     if [[ $arch == amd64 ]]; then drive=(-boot d -cdrom "$image")
-    else drive=(-device virtio-blk-pci,drive=media,bootindex=1 -drive "id=media,file=$image,format=raw,readonly=on,if=none"); fi
+    else drive=(-device 'virtio-blk-pci,drive=media,bootindex=1' -drive "id=media,file=$image,format=raw,readonly=on,if=none"); fi
     cp "$vars" test.fd
     timeout 160 "${qemu[@]}" -accel tcg -cpu max -smp 2 -m 2048 -nic none -no-reboot \
         -display none -serial "file:$name.log" -monitor none \

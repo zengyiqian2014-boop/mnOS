@@ -10,7 +10,8 @@ RUN set -eu; arch=$(dpkg --print-architecture); \
       $machine linux-image-"$arch" grub-efi-"$arch"-bin grub-common \
       busybox-static initramfs-tools live-boot live-boot-initramfs-tools \
       binutils systemd-boot-efi sbsigntool python3-virt-firmware openssl \
-      xorriso dosfstools mtools squashfs-tools cpio gzip zstd && \
+      xorriso dosfstools mtools squashfs-tools cpio gzip zstd \
+      jq gdisk parted e2fsprogs grub2-common efibootmgr && \
     printf 'efivarfs\n' >> /etc/initramfs-tools/modules && \
     echo COMPRESS=gzip > /etc/initramfs-tools/conf.d/compression && \
     update-initramfs -u -k all && rm -rf /var/lib/apt/lists/*

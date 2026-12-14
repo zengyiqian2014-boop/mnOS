@@ -46,7 +46,7 @@ done
 for file in settings.json tools.json; do
     install -Dm644 "$ROOT/overlay/usr/share/mnos/$file" "$work/mnos-runtime/usr/share/mnos/$file"
 done
-for file in install-system installer-session account-preflight; do
+for file in install-system installer-session account-preflight verify-install-media; do
     install -Dm755 "$ROOT/overlay/usr/lib/mnos/$file" "$work/mnos-runtime/usr/lib/mnos/$file"
 done
 install -Dm644 "$ROOT/overlay/etc/profile.d/mnos-help.sh" "$work/mnos-runtime/etc/profile.d/mnos-help.sh"

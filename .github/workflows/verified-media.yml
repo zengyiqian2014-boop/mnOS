@@ -4,12 +4,15 @@ on:
     paths:
       - '.github/workflows/verified-media.yml'
       - 'live/secure-media/**'
+      - 'live/configure.sh'
+      - 'live/overlay/usr/lib/mnos/apply-flavor'
       - 'live/pack.sh'
       - 'live/patch-installer-display.sh'
       - 'live/overlay/usr/lib/mnos/install-system'
       - 'live/overlay/usr/lib/mnos/verify-install-media'
       - 'live/packages/**'
       - 'live/tests/SealedBoot.Dockerfile'
+      - 'live/tests/installer-preflight.sh'
       - 'live/tests/sealed-boot.sh'
   workflow_dispatch:
 permissions:
@@ -28,6 +31,10 @@ jobs:
           persist-credentials: false
       - name: Build Debian fixture with QEMU and UEFI
         run: docker build -t mnos-media-tests - < live/tests/SealedBoot.Dockerfile
+      - name: Check Full and Lite installer prerequisites without access to a disk
+        run: |
+          docker run --rm --network none --init -e MNOS_PREFLIGHT_CONTAINER=1 \
+            -v "$PWD/live:/source:ro" mnos-media-tests bash /source/tests/installer-preflight.sh
       - name: Check signed, modified, unenforced and ordinary boot paths
         run: |
           docker run --rm --network none --init --memory=4g \

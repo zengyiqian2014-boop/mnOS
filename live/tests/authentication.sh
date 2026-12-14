@@ -10,6 +10,21 @@ done
 bash ../tests/account-preflight.sh ../overlay/usr/lib/mnos/account-preflight
 make -j4 OUT=/tmp/auth-build
 make OUT=/tmp/auth-build install
+# Inspect what update and installation clients actually receive. Packaging
+# must not drop the verifier or depend on the source checkout's file modes.
+for edition in lite full; do
+    if [ "$edition" = full ] && [ ! -f ../build/face-models/yunet.onnx ]; then continue; fi
+    dest=/tmp/installer-package-$edition
+    make OUT=/tmp/auth-build FLAVOR="$edition" DESTDIR="$dest/compiled" install
+    bash ../update/build-packages.sh "$(cat ../VERSION)" "$dest/compiled" "$dest/debs"
+    dpkg-deb -x "$dest"/debs/mnos-runtime_*.deb "$dest/root"
+    for file in install-system installer-session account-preflight verify-install-media; do
+        cmp "../overlay/usr/lib/mnos/$file" "$dest/root/usr/lib/mnos/$file"
+        test "$(stat -c %a "$dest/root/usr/lib/mnos/$file")" = 755
+    done
+    cmp ../keys/mnos-archive.gpg "$dest/root/usr/share/keyrings/mnos-archive.gpg"
+    echo "INSTALLER PACKAGE PASS $edition executable backend and verifier, matching keyring"
+done
 install -Dm644 ../overlay/etc/pam.d/mnos-security-setup /etc/pam.d/mnos-security-setup
 install -Dm644 ../overlay/usr/share/pam-configs/mnos-2fa /usr/share/pam-configs/mnos-2fa
 install -Dm644 ../overlay/usr/share/pam-configs/mnos-face /usr/share/pam-configs/mnos-face
