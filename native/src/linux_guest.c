@@ -2,6 +2,7 @@
 #include "kernel.h"
 #include "auth.h"
 #include "guest.h"
+#include "guest_slice.h"
 #include "guest_memory.h"
 #include "linux_guest.h"
 #include "guest_devices.h"
@@ -496,16 +497,18 @@ void linux_guest_tick(void) {
         }
     }
     if(!shutting_down)state="Running / Linux in original RV64 interpreter";
-    /* Keep host input responsive even when mnOS itself runs under a slow
-     * emulator. A fixed 100k-instruction interrupt handler can hold off the
-     * UART long enough to overflow its FIFO during a paste. Real hardware
-     * can still use the full budget; slow hosts yield after about 32 ms. */
-    uint64_t slice=usb_millis();
-    for(unsigned left=100000;left;) {
-        unsigned batch=left>1024?1024:left;guest_run(&vm,batch);left-=batch;
-        if(vm.waiting||vm.stopped||memory.failed||usb_millis()-slice>=32)break;
+    /* Check the wall clock at batch boundaries. Never extend a slice past
+     * an idle, power-off or allocation-failure signal from the interpreter. */
+    uint64_t slice=usb_millis(),spent=0;
+    for(unsigned used=0;;) {
+        unsigned batch=guest_slice_batch(used,spent);
+        if(!batch)break;
+        guest_run(&vm,batch);
+        used+=batch;
+        spent=usb_millis()-slice;
+        if(vm.waiting||vm.stopped||memory.failed)break;
     }
-    stats.run_ms+=usb_millis()-slice;
+    stats.run_ms+=spent;
     if(memory.failed){linux_guest_clear();state="Guest memory exhausted / simulation stopped / host memory returned";log_write("LINUX GUEST: memory exhausted, stopped safely\n");return;}
     if(vm.stopped){
         bool fault=vm.stopped!=1;

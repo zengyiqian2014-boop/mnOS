@@ -171,6 +171,7 @@ build/%.o: %.c build/flavor-config include/kernel.h include/boot_layout.h includ
 
 $(patsubst %.c,build/%.o,$(SOURCES)): Makefile
 build/src/ui.o build/src/history.o: include/history.h
+build/src/linux_guest.o: include/guest_slice.h
 build/src/csprng.o build/src/devices.o build/src/rng.o: include/csprng.h include/entropy.h
 
 .PHONY: uvc-tests

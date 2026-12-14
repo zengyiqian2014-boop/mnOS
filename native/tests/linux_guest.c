@@ -16,6 +16,7 @@ static bool signed_in=true, copy_failure, allocation_failure;
 static uint32_t uid=1000;
 static uint64_t available=100000;
 static unsigned allocations, boots, runs, stop_reason;
+static uint64_t runtime_ns, instruction_ns;
 static uint8_t *memory[1024];
 static unsigned live_pages;
 static char received[4096];
@@ -41,7 +42,7 @@ int mnfs_truncate(struct mnfs *f,const char *p,uint64_t n){(void)f;(void)p;(void
 int mnfs_read(struct mnfs *f,const char *p,uint64_t o,void *b,size_t n,size_t *got){(void)f;(void)p;(void)o;(void)b;(void)n;(void)got;return MN_IO;}
 int mnfs_write(struct mnfs *f,const char *p,uint64_t o,const void *b,size_t n){(void)f;(void)p;(void)o;(void)b;(void)n;return MN_IO;}
 bool net_start(uint8_t mac[6]){(void)mac;return false;}
-uint64_t usb_millis(void){return ticks*1000/PIT_HZ;}
+uint64_t usb_millis(void){return ticks*1000/PIT_HZ+runtime_ns/1000000;}
 void net_stop(void){}
 int net_receive(void *p,size_t n){(void)p;(void)n;return -1;}
 int net_transmit(const void *p,size_t n){(void)p;(void)n;return -1;}
@@ -72,6 +73,8 @@ bool guest_copy(struct guest *g,uint64_t p,const void *s,size_t n){
 }
 void guest_run(struct guest *g,unsigned budget){
     active_guest=g;
+    assert(budget<=1024);
+    runtime_ns+=instruction_ns*budget;
     assert(budget&&!g->ram&&g->ram_page&&g->ram_size>=128u*1024u*1024u);runs++;g->retired+=budget;
     g->waiting=0;
     if(exhaust_host){exhaust_host=false;assert(!g->ram_page(g->ram_context,100u*1024u*1024u));return;}
@@ -88,6 +91,32 @@ void guest_run(struct guest *g,unsigned budget){
         prompt_due=false;
     }
     if(idle_next) {g->waiting=1;g->deadline=g->time+10000000;idle_next=false;}
+}
+/* Clock cost per emulated instruction. Start each measurement at a whole
+ * millisecond and keep the host timer monotonic across all test cases. */
+static uint64_t measured_slice(unsigned ns) {
+    runtime_ns=(runtime_ns+999999)/1000000*1000000;
+    host_cpu.clock_ticks++;
+    uint64_t before=linux_guest_instructions();
+    instruction_ns=ns;
+    linux_guest_tick();
+    instruction_ns=0;
+    return linux_guest_instructions()-before;
+}
+static void slice_limits(void) {
+    assert(measured_slice(0)==500000);   /* A stalled clock cannot spin. */
+    assert(measured_slice(100)==100000); /* No extension after a slow slice. */
+    assert(measured_slice(50)==100000);  /* Finish exactly on the 5 ms limit. */
+    uint64_t fast=measured_slice(20);
+    assert(fast>=250000&&fast<250000+1024);
+    uint64_t slow=measured_slice(1000);
+    assert(slow>=32000&&slow<32000+1024);
+    idle_next=true;
+    assert(measured_slice(0)==1024);
+    assert(measured_slice(0)==0);
+    host_cpu.clock_ticks+=PIT_HZ;
+    assert(measured_slice(0)==500000);
+    puts("GUEST SLICE PASS: fast, slow, stalled clock, idle and timer wake");
 }
 static void pump_guest(void){for(unsigned i=0;i<4;i++){host_cpu.clock_ticks++;linux_guest_tick();}}
 static void off(void){
@@ -190,6 +219,7 @@ int main(void){
     assert(runs==before&&linux_guest_enabled());
     linux_guest_command("linux resume",out);pump_guest();assert(runs>before&&!linux_guest_prompting());
     linux_guest_command("linux send echo hello",out);pump_guest();assert(strstr(received,"echo hello\n"));
+    slice_limits();
     idle_next=true;linux_guest_tick();before=runs;
     uint64_t retired=linux_guest_instructions();pump_guest();
     assert(runs==before&&linux_guest_instructions()==retired&&strstr(linux_guest_status(),"Idle"));
