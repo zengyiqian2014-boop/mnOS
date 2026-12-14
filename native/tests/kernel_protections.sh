@@ -7,9 +7,10 @@ fail() { echo "Native kernel protection check failed: $*" >&2; exit 1; }
 case "${1:-}" in
     amd64)    objects=build/src; suffix=o; image=build/desktop/kernel-x86_64.elf ;;
     arm64)    objects=build/arm64/pe/src; suffix=obj; image=build/arm64/BOOTAA64.EFI ;;
+    arm64-secure) objects=build/arm64/pe/src; suffix=obj; image=build/arm64/BOOTAA64-SECURE.EFI ;;
     arm64-elf) objects=build/arm64/elf/src; suffix=o; image=build/arm64/mnos.elf ;;
     amd64-elf) objects=build/src; suffix=o; image=build/mnos.elf ;;
-    *) fail 'expected amd64, arm64, amd64-elf or arm64-elf' ;;
+    *) fail 'expected amd64, arm64, arm64-secure, amd64-elf or arm64-elf' ;;
 esac
 test -s "$image" || fail "missing $image"
 if [[ $suffix == obj ]]; then

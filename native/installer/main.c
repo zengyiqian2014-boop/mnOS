@@ -36,6 +36,7 @@ static const struct guid path_guid = {
 static const struct guid rng_guid = {
     0x3152bca5, 0xeade, 0x433d, {0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44}};
 static struct system_table *system;
+bool mnos_efi_verified;
 static struct services *bs;
 static void *self;
 static struct target targets[16];

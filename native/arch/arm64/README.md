@@ -106,7 +106,8 @@ page reclamation also apply to ARM64. Applications are pinned to the boot CPU;
 this does not yet provide application scheduling across CPUs. See the
 [native process ABI and validation](../../README.md#run-native-programs-from-mnfs).
 
-Secure Boot must be disabled for the unsigned original kernel. Native network,
+The unsigned build requires Secure Boot off. See the separate
+[verified native boot procedure](../../installer/SECURE-BOOT.md). Native network,
 Wi-Fi, general USB hub/HID support, accelerated GPU, POSIX/Linux ABI, CPU hotplug, task migration, NUMA
 policy and arbitrary-size/POSIX executable loading remain unimplemented. The Linux desktop
 provides those applications/drivers separately. These boot tests are not a

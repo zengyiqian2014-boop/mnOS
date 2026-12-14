@@ -2,6 +2,8 @@
 
 [Standalone native installation and security notes / 自研版安装和安全说明](SECURITY.md)
 
+[Signing both the native installer and the on-disk kernel / 自研版 Secure Boot](installer/SECURE-BOOT.md)
+
 Build the standalone installer with `GUEST=0 sh installer/build.sh` in the
 native builder. The host kernel on both targets comes from this directory.
 The standalone images contain the mnOS GUI and native applications. Linux
@@ -289,13 +291,13 @@ write caches. VM tests install to a fresh disk, boot without the ISO, exercise
 the editor and account boundaries, and verify saved files/settings after reboot.
 The same gate runs process isolation, native file ABI and ARM console regressions.
 See [desktop validation and limits](DESKTOP.md). Historical Python diagnostics
-remain for old BIOS/Linux releases; the current native build, QA and publication
-path does not invoke Python, Java or Node.js.
+remain for old BIOS/Linux releases. The optional UEFI test uses the distribution
+utility `virt-fw-vars` to create disposable firmware variables on the test host.
 
 The standalone demo remains interactive after checks. Full dual-boot ISOs use
-`./live/build.sh qemu` or `./live/build.sh hardware`. Secure Boot must be off for
-the unsigned native kernel; the separate Linux entry retains Debian's signed
-boot chain. The source and font are included in `/usr/src/mnos-native` on both
+`./live/build.sh qemu` or `./live/build.sh hardware`. The unsigned native
+entry requires Secure Boot off. The offline signing procedure above applies
+only to standalone native media. The source and font are included in `/usr/src/mnos-native` on both
 full ISOs. Normal builds use the checked-in font atlas. After editing UI text:
 
 ```sh

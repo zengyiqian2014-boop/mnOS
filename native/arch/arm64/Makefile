@@ -90,6 +90,8 @@ build/arm64/Image: build/arm64/mnos.elf
 	$(OBJCOPY) -O binary $< $@
 build/arm64/BOOTAA64.EFI: $(PE) build/arm64/guest-config
 	$(EFI_LD) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:arm64 /base:0x100000 /filealign:512 /opt:ref /map:$@.map /out:$@ $(PE)
+build/arm64/BOOTAA64-SECURE.EFI: $(PE) build/arm64/pe/installer/secure-entry.obj build/arm64/guest-config
+	$(EFI_LD) /subsystem:efi_application /entry:secure_entry /nodefaultlib /machine:arm64 /base:0x100000 /filealign:512 /opt:ref /timestamp:0 /map:$@.map /out:$@ $(PE) build/arm64/pe/installer/secure-entry.obj
 build/arm64/BOOTAA64-TEST.EFI: $(PE) build/arm64/guest-config
 	$(EFI_LD) /subsystem:efi_application /entry:efi_test_main /nodefaultlib /machine:arm64 /base:0x100000 /filealign:512 /opt:ref /out:$@ $(PE)
--include $(ELF:.o=.d) $(PE:.obj=.d)
+-include $(ELF:.o=.d) $(PE:.obj=.d) build/arm64/pe/installer/secure-entry.d

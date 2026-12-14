@@ -7,6 +7,7 @@
 #include "efi_reclaim.h"
 extern const uint8_t kernel_payload[], kernel_payload_end[];
 extern const uint8_t efi_copy_start[], efi_copy_end[];
+bool mnos_efi_verified;
 struct elf {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -105,6 +106,11 @@ status efi_main(void *handle, struct system_table *s) {
         s->out->print(s->out, (void *)L"mnOS: deferred kernel copy after firmware handoff.\r\n");
     }
     size_t prefix = 8;
+    if (mnos_efi_verified) {
+        const uint32_t secure_tag[] = {MNOS_SECURE_BOOT_TAG, 8};
+        memcpy(mb + prefix, secure_tag, sizeof secure_tag);
+        prefix += sizeof secure_tag;
+    }
     uint8_t seed[32];unsigned source=efi_entropy_seed((mnos_efi_locate)locate,seed);
     if(source) {
         uint32_t entropy_tag[4]={MNOS_ENTROPY_TAG,MNOS_ENTROPY_TAG_SIZE,1,source};

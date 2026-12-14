@@ -11,11 +11,12 @@ AMD64 和 ARM64 各有一份离线安装镜像。安装后由 UEFI 启动 mnOS �
    平台选 `mnOS-native-standalone-arm64.iso`。先从可信渠道核对镜像的 SHA-256。
    同一下载目录内的哈希可发现传输错误，不能独立证明发布者身份。
 2. 建议先用空白虚拟磁盘。AMD64 的测试组合是 OVMF 和 IDE，ARM64 是 UEFI、FDT
-   和 VirtIO MMIO。预留 1 GiB 内存及至少 1 GiB 空白磁盘。原生 UEFI 程序没有签名，
-   不支持强制 Secure Boot。普通 ARM 开发板、Apple 虚拟化和实际 PC 的兼容性需分别验证。
+   和 VirtIO MMIO。预留 1 GiB 内存及至少 1 GiB 空白磁盘。常规镜像没有 UEFI 签名，
+   要求强制 Secure Boot 的设备可按[独立签名说明](installer/SECURE-BOOT.md)制作验签版。
+   普通 ARM 开发板、Apple 虚拟化和实际 PC 的兼容性需分别验证。
 3. **输入 `ERASE` 确认会清除所选整块磁盘。** 确认目标盘无误且已有备份。
    完成后取出安装介质，从硬盘启动，设置普通账号和独立 root 密码。没有初始通用密码。
-4. 按 F5 打开终端，输入 `kernel security` 查看栈保护和当前权限。
+4. 按 F5 打开终端，输入 `kernel security` 查看启动验证状态、栈保护和当前权限。
    `help` 为英文，`help -cn` 为中文，`help -cn passwd` 查看改密流程。
    `su` 请求管理员权限，`exit` 返回原账号，`lock` 锁定会话。
 

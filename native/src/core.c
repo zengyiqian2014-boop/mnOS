@@ -80,6 +80,8 @@ static void parse_boot(uintptr_t address) {
             panic("invalid boot tag");
         if (tag->type == 0)
             break;
+        if (tag->type == MNOS_SECURE_BOOT_TAG && tag->size == 8)
+            boot.secure_boot = true;
         if(tag->type==MNOS_ENTROPY_TAG&&tag->size==MNOS_ENTROPY_TAG_SIZE) {
             uint32_t *fields=(void *)p;
             if(fields[2]==1)rng_firmware_seed((const uint8_t *)(p+16),fields[3]);

@@ -167,6 +167,7 @@ Session and protection status
 Shows your UID, privilege and page protections. The kernel stack guard
 is read-only after boot. 'terminator only' means no secure random seed
 was available. Check your CPU, firmware TPM/RNG or VirtIO RNG.
+Secure Boot reports whether the enforcing EFI entry ran.
 The desktop runs in the kernel. The disk is unencrypted.
 Example:
 kernel security

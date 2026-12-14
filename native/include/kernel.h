@@ -108,6 +108,7 @@ struct boot_info {
     struct framebuffer fb;
     uintptr_t mb_start, mb_end;
     bool selftest;
+    bool secure_boot;
     const void *rsdp;
 };
 extern struct boot_info boot;

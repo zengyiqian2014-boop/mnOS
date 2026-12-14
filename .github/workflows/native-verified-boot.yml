@@ -1,0 +1,56 @@
+name: Native UEFI signing and disk boot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'native/installer/**'
+      - 'native/arch/**/efi.c'
+      - 'native/arch/arm64/Makefile'
+      - 'native/src/disk_layout.c'
+      - 'native/include/boot_layout.h'
+      - 'native/tests/desktop_vm.cpp'
+      - 'native/tests/secure_*'
+      - 'native/Builder.Dockerfile'
+      - '.github/workflows/native-verified-boot.yml'
+permissions:
+  contents: read
+jobs:
+  firmware:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # Both targets are cross-built with the same pinned x86 toolchain.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Add offline test tools to the native builder
+        run: |
+          docker build -t mnos-native-builder -f native/Builder.Dockerfile .
+          docker build -t mnos-verified-boot - <<'EOF'
+          FROM mnos-native-builder
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              sbsigntool openssl python3-virt-firmware && rm -rf /var/lib/apt/lists/*
+          EOF
+      - name: Verify native installer and on-disk EFI with disposable certificates
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          docker run --rm --init --network none --shm-size=64m \
+            -v "$PWD/native:/native" -w /native mnos-verified-boot \
+            bash tests/secure_boot.sh "$ARCH" 2>&1 | tee verified.log
+          test "$(grep -c "^NATIVE VERIFIED BOOT PASS $ARCH " verified.log)" = 5
+          grep -q "^NATIVE VERIFIED PAYLOAD PASS $ARCH " verified.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-verified-boot-${{ matrix.arch }}
+          path: |
+            verified.log
+            native/build/secure/${{ matrix.arch }}/verified-desktop.ppm
+          retention-days: 14
+          if-no-files-found: error

@@ -343,6 +343,8 @@ static void kernel_command(const char *cmd) {
     } else if (streq(cmd,"security")) {
         add_line("W^X / NX / separate user page tables; kernel-resident desktop.");
         add_line(stack_guard_status());
+        add_line(boot.secure_boot ? "Secure Boot: enforced by UEFI at launch"
+                                  : "Secure Boot: unverified boot path");
         add_number("Session UID: ",auth_uid());
         add_line(auth_admin()?"Session privilege: root":"Session privilege: ordinary user");
 #ifndef __aarch64__

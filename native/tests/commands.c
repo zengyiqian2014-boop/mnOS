@@ -14,6 +14,8 @@ int main(void) {
         out[0]=0;command_help(topic,emit);assert(strstr(out,"示例："));
     }
     out[0]=0;command_help("-cn kernel display",emit);assert(strstr(out,"分辨率"));
+    out[0]=0;command_help("kernel security",emit);assert(strstr(out,"Secure Boot"));
+    out[0]=0;command_help("-cn kernel security",emit);assert(strstr(out,"强制验签"));
     out[0]=0;command_help("all",emit);assert(strstr(out,"static mnOS ELF64") && strstr(out,"snapshot"));
     out[0]=0;command_help("missing",emit);assert(strstr(out,"Unknown help topic"));
     char line[256]="ker";assert(command_complete(line,sizeof line,emit));assert(!strcmp(line,"kernel "));

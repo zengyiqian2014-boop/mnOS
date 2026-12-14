@@ -113,20 +113,24 @@ struct VM {
     std::string output;
     fs::path log;
     VM(const fs::path &build, const fs::path &work, const std::string &arch, unsigned phase,
-       const std::vector<std::string> &extra = {})
+       const std::vector<std::string> &extra = {}, const fs::path &verified_media = {})
         : log(build / ("desktop-" + arch + "-" + std::to_string(phase) + ".log")) {
         std::ofstream(log).close();
         auto disk = work / "disk.img", vars = work / "vars.fd",
              socket = work / ("serial" + std::to_string(phase)),
              qmp = work / ("qmp" + std::to_string(phase));
         std::vector<std::string> a;
-        if (arch == "arm64")
-            a = {"qemu-system-aarch64",
-                 "-machine",
-                 "virt,gic-version=3,acpi=off",
-                 "-bios",
-                 firmware("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"),
-                 "-device",
+        const bool secure = !verified_media.empty();
+        if (secure) require(fs::is_regular_file(vars), "test needs private UEFI variables");
+        if (arch == "arm64") {
+            a = {"qemu-system-aarch64", "-machine", "virt,gic-version=3,acpi=off"};
+            if (secure)
+                a.insert(a.end(), {"-drive", "if=pflash,format=raw,unit=0,readonly=on,file=" +
+                                   firmware("/usr/share/AAVMF/AAVMF_CODE.secboot.fd"),
+                                   "-drive", "if=pflash,format=raw,unit=1,file=" + vars.string()});
+            else
+                a.insert(a.end(), {"-bios", firmware("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")});
+            a.insert(a.end(), {"-device",
                  "ramfb",
                  "-global",
                  "virtio-mmio.force-legacy=false",
@@ -139,28 +143,40 @@ struct VM {
                  "-drive",
                  "file=" + disk.string() + ",format=raw,if=none,id=data",
                  "-device",
-                 "virtio-blk-device,drive=data"};
-        else {
-            if (phase == 0)
+                 "virtio-blk-device,drive=data"});
+        } else {
+            if (phase == 0 && !secure)
                 fs::copy_file(firmware("/usr/share/OVMF/OVMF_VARS_4M.fd"), vars);
-            a = {"qemu-system-x86_64",
-                 "-drive",
-                 "if=pflash,format=raw,readonly=on,file=" + firmware("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+            a = {"qemu-system-x86_64"};
+            if (secure) {
+                // SMM-protected OVMF needs Q35. Keep the disk on a real PIIX
+                // IDE device so the native ATA driver can still reach it.
+                a.insert(a.end(), {"-machine", "q35,smm=on", "-global",
+                    "driver=cfi.pflash01,property=secure,value=on", "-device", "piix3-ide,id=ata"});
+            }
+            a.insert(a.end(), {"-drive",
+                 "if=pflash,format=raw,readonly=on,file=" + firmware(secure ?
+                     "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd" : "/usr/share/OVMF/OVMF_CODE_4M.fd"),
                  "-drive",
                  "if=pflash,format=raw,file=" + vars.string(),
                  "-vga",
                  "std",
                  "-device",
-                 "virtio-rng-pci",
-                 "-drive",
-                 "file=" + disk.string() + ",format=raw,if=ide,index=0,id=systemdisk"};
+                 "virtio-rng-pci"});
+            if (secure)
+                a.insert(a.end(), {"-drive", "file=" + disk.string() + ",format=raw,if=none,id=systemdisk",
+                                   "-device", "ide-hd,bus=ata.0,drive=systemdisk"});
+            else
+                a.insert(a.end(), {"-drive","file=" + disk.string() + ",format=raw,if=ide,index=0,id=systemdisk"});
         }
         if (const char *data = std::getenv("MNOS_QEMU_DATA")) {
             a.push_back("-L"); a.push_back(data);
         }
         if (phase == 0) {
             a.push_back("-cdrom");
-            a.push_back((build / (std::string("mnOS-0.4-desktop-installer") + (std::getenv("MNOS_TEST_LITE")?"-lite-":"-") + arch + ".iso")).string());
+            a.push_back(secure ? verified_media.string() :
+                        (build / (std::string("mnOS-0.4-desktop-installer") +
+                         (std::getenv("MNOS_TEST_LITE") ? "-lite-" : "-") + arch + ".iso")).string());
             a.push_back("-boot");
             a.push_back("order=d");
         }
@@ -572,6 +588,7 @@ int main(int argc, char **argv) {
             vm.command("kernel snapshot save /disk/invalid", "Volume must be /ram or /disk");
             m=vm.send("ker\tsec\t\n");
             vm.wait("OUT: Stack protector: randomized, read-only",m);
+            vm.wait("OUT: Secure Boot: unverified boot path",m);
             vm.wait("Session privilege: ordinary user",m);
             // A real keyboard starts both lines. Finishing them on the UART
             // must not cause either the input or the MNFS result to be mirrored.

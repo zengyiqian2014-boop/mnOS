@@ -71,6 +71,7 @@ struct memory_descriptor {
 static uint8_t memory_map[1u << 20] __attribute__((aligned(4096)));
 static size_t map_bytes, map_stride;
 static struct csprng firmware_rng;
+bool mnos_efi_verified;
 static unsigned entropy_lock,entropy_source;
 static bool firmware_address(uint64_t address, size_t length) {
     if (!length || address > UINT64_MAX - length)
@@ -235,7 +236,10 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
     uint64_t (*handle)(void *, const struct guid *, void **) = (void *)bs->fn[16];
     if (handle(image_handle, &loaded_guid, (void **)&loaded) || !loaded || !image_layout(loaded))
         return message(s, (const uint16_t *)L"mnOS: invalid loaded image.\r\n");
-    if (loaded->options && loaded->options_size >= 30) {
+    boot.secure_boot = mnos_efi_verified;
+    /* The platform FDT may also contain firmware-supplied boot arguments. */
+    if (boot.secure_boot) boot.selftest = false;
+    if (!boot.secure_boot && loaded->options && loaded->options_size >= 30) {
         for (size_t i = 0; i + 15 <= loaded->options_size / 2; ++i) {
             bool match = true;
             const char *arg = "mnos.selftest=1";
