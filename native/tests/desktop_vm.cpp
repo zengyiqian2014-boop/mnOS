@@ -114,13 +114,20 @@ struct VM {
     fs::path log;
     VM(const fs::path &build, const fs::path &work, const std::string &arch, unsigned phase,
        const std::vector<std::string> &extra = {}, const fs::path &verified_media = {},
-       bool usb_install = false)
+       bool usb_install = false, bool fail_writes = false)
         : log(build / ("desktop-" + arch + "-" + std::to_string(phase) + ".log")) {
         std::ofstream(log).close();
         auto disk = work / "disk.img", vars = work / "vars.fd",
              socket = work / ("serial" + std::to_string(phase)),
              qmp = work / ("qmp" + std::to_string(phase));
         std::vector<std::string> a;
+        if (fail_writes) {
+            // Fail guest writes to the disposable installation target only.
+            const auto faults = work / "disk-errors.conf";
+            std::ofstream(faults) << "[inject-error]\nevent = \"write_aio\"\nerrno = \"5\"\n"
+                                     "once = \"off\"\nimmediately = \"on\"\n";
+            disk = "blkdebug:" + faults.string() + ":" + disk.string();
+        }
         const bool secure = !verified_media.empty();
         if (secure) require(fs::is_regular_file(vars), "test needs private UEFI variables");
         if (arch == "arm64") {
@@ -514,6 +521,8 @@ int main(int argc, char **argv) {
             vm.wait("INSTALL REFUSED", vm.send("\b\bERASEX\r"), 15);
             m = vm.send("\033");
             vm.wait("INSTALL CANCELLED", m);
+            require(vm.output.find("INSTALL BOOT:") == std::string::npos,
+                    "cancelled operation reached firmware registration");
             std::ifstream empty(work / "disk.img", std::ios::binary);
             char block[65536];
             while (empty.read(block, sizeof block) || empty.gcount()) {
@@ -522,8 +531,13 @@ int main(int argc, char **argv) {
             }
             m = vm.send("\r");
             vm.wait("INSTALL CONFIRM", m);
-            vm.send("ERASE\r");
-            vm.wait("INSTALL PASS");
+            m = vm.send("ERASE\r");
+            vm.wait("INSTALL PASS", m);
+            // Only the AMD64 fixture uses persistent variable storage here.
+            // tests/secure_boot.cpp also covers persistent AAVMF variables.
+            if (arch == "amd64")
+                require(vm.output.find("INSTALL BOOT: mnOS first, verified.", m)
+                        != std::string::npos, "UEFI boot option not verified");
             vm.screenshot(build / (arch + "-installed.ppm"));
         }
         {

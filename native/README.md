@@ -17,6 +17,12 @@ screen. The installer checks the same device path, media ID and sector count
 before writing. Keep the drive attached. Some devices cannot reliably report
 replacement media. The UEFI header displays the boot policy for this launch.
 
+By default the installer places mnOS first in the firmware boot order after
+verifying the written disk. Press `U` during disk selection to leave the
+existing order alone. Other entries and the Secure Boot trust store are
+preserved. Remove the installer after success. If UEFI variables are
+read-only or temporary, select the installed disk in the firmware boot menu.
+
 Native 0.11 includes the original C RV64GC/Sv39 machine and a real Linux
 guest with APT, Firefox ESR and an X11 application center: build with `GUEST=1` after
 `guest/build.sh` and `bash guest/build-debian.sh`. This executes Linux

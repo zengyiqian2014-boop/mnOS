@@ -5,6 +5,7 @@
 #include "disk_layout.h"
 #include "efi.h"
 #include "storage.h"
+#include "boot-option.h"
 #include "mnfs.h"
 #include "font.h"
 extern const uint8_t system_payload[], system_payload_end[];
@@ -25,6 +26,7 @@ static unsigned width, height, pitch, format;
 static char confirm[6];
 static const char *message;
 static bool chinese;
+static bool first_boot = true, boot_recorded;
 static const char *tr(const char *en, const char *zh) {
     return chinese ? zh : en;
 }
@@ -219,8 +221,11 @@ static void draw(void) {
                 decimal(number + strlen(number), count);
                 text(x + 328, y + 410, number, 18, mint);
             }
-            text(x, y + 469, tr("You will be asked to confirm before anything is written.",
-                                 "确认之前不会写入磁盘。请先备份需要保留的文件。"), 18, dim);
+            text(x, y + 469, first_boot ?
+                 tr("[x]   U   Start mnOS first in UEFI. Keep all other boot entries.",
+                    "[x]   U   将 mnOS 设为 UEFI 第一启动项，保留其他启动项。") :
+                 tr("[ ]   U   Keep the current UEFI boot order.",
+                    "[ ]   U   保持原有 UEFI 启动顺序。"), 18, mint);
         } else {
             text(x, y + 205, tr("No supported writable disk detected.", "未找到支持的可写磁盘。"), 18, warn);
             text(x, y + 251, storage.arm64 ?
@@ -249,6 +254,10 @@ static void draw(void) {
              "输入无效，请按退格键清空。") : used ? confirm : tr("Type ERASE", "输入 ERASE"),
              18, too_long ? warn : used ? ink : dim);
         text(x, y + 405, tr("Enter   Erase and install", "Enter   抹掉磁盘并安装"), 18, warn);
+        text(x, y + 455, first_boot ?
+             tr("mnOS will start first. Press Esc and U to keep your current boot order.",
+                "将优先启动 mnOS。如需保留原启动顺序，请按 Esc 返回后按 U。") :
+             tr("UEFI boot order will stay unchanged.", "不会修改 UEFI 启动顺序。"), 18, dim);
         text(x, y + 541, tr("Esc   Cancel without writing", "Esc   取消，不写入磁盘"), 18, mint);
     } else if (stage == 2) {
         text(x, y + 72, tr("Installing mnOS", "正在安装 mnOS"), 28, ink);
@@ -270,6 +279,13 @@ static void draw(void) {
                                  "移除安装介质，然后从目标磁盘重新启动。"), 18, ink);
             text(x, y + 268, tr("Create your passwords on the first boot.",
                                  "首次启动时请设置账户密码。"), 18, dim);
+            text(x, y + 332, boot_recorded ?
+                 tr("Verified mnOS as the first UEFI boot entry.", "已核对 mnOS 为 UEFI 第一启动项。") :
+                 first_boot ? tr("Boot order unconfirmed. Select the installed disk in the UEFI menu.",
+                                 "无法确认启动顺序。请在 UEFI 启动菜单中选择已安装的磁盘。") :
+                              tr("Boot order unchanged. Choose the disk from your UEFI menu.",
+                                 "启动顺序未修改。请在 UEFI 启动菜单中选择已安装的磁盘。"),
+                 18, boot_recorded ? mint : warn);
         }
         text(x, y + 541, tr("R   Restart       Esc   Return to disk selection",
                              "R   重新启动       Esc   返回磁盘选择"), 18, mint);
@@ -327,6 +343,9 @@ static void discover(void) {
 #endif
     storage.minimum = plan.data_start + MN_MIN_DATA_SECTORS;
     count = (unsigned)storage_list(&storage, targets, sizeof targets / sizeof targets[0]);
+    if (count)
+        log_message(first_boot ? "UEFI: mnOS first after installation. U keeps boot order." :
+                                 "UEFI: keep boot order. U selects mnOS first.");
     log_message(count ? "INSTALLER READY: choose disk; Enter; type ERASE; Enter."
                       : "INSTALLER: no writable supported target disk.");
 }
@@ -384,8 +403,10 @@ static void install(void) {
     if (fs.used)
         mnfs_close(&fs);
     uint64_t start = 0, length = 0;
+    uint8_t esp_guid[16];
     if (ok)
-        ok = flush(b) && disk_data_partition(&raw, &start, &length) && start == data_start;
+        ok = flush(b) && disk_data_partition(&raw, &start, &length) && start == data_start &&
+             disk_read_installed_esp(&raw, &plan, uuid, esp_guid);
     /* Verify every installed boot byte, not just a successful write return. */
     static uint8_t verify[65536];
     size_t payload_size = system_payload_end - system_payload;
@@ -403,6 +424,13 @@ static void install(void) {
         if (ok)
             mnfs_close(&check);
     }
+    /* Never change firmware on cancel, dry-run, failed install, or opt-out. */
+    boot_recorded = ok && first_boot &&
+        boot_option_first(system->runtime, b, &plan, esp_guid, storage.arm64);
+    if (ok)
+        log_message(boot_recorded ? "INSTALL BOOT: mnOS first, verified." :
+                    first_boot ? "INSTALL BOOT: unconfirmed, select disk from UEFI menu." :
+                                 "INSTALL BOOT: order preserved by request.");
     failed = !ok;
     message = ok ? tr("Boot files and storage verified.", "启动文件和文件系统已校验。") :
                    tr("Disk write or verification failed. Do not use this installation.",
@@ -531,6 +559,8 @@ status efi_main(void *image, struct system_table *s) {
                     action = '\r';
                 else if (px >= 632 && py >= 0 && py < 36)
                     action = 'l';
+                else if (py >= 462 && py < 504 && count)
+                    action = 'u';
                 else if (py >= 535 && py < 574 && px < 190)
                     action = 'r';
                 else if (py >= 535 && py < 574 && px >= 246 && px < 570)
@@ -557,6 +587,10 @@ status efi_main(void *image, struct system_table *s) {
             else if (c == 'l' || c == 'L') {
                 chinese = !chinese;
                 log_message(chinese ? "INSTALL LANGUAGE zh-CN" : "INSTALL LANGUAGE en");
+            } else if ((c == 'u' || c == 'U') && count) {
+                first_boot = !first_boot;
+                log_message(first_boot ? "UEFI: mnOS first after installation." :
+                                         "UEFI: keep boot order.");
             } else if (c == 'r' || c == 'R')
                 discover();
             else if (c == 'b' || c == 'B')
@@ -569,6 +603,8 @@ status efi_main(void *image, struct system_table *s) {
                 char target[100];
                 disk_label(target, chosen);
                 log_message(target);
+                log_message(first_boot ? "UEFI: mnOS first. Esc then U to keep boot order." :
+                                         "UEFI: boot order will not change.");
                 log_message("INSTALL CONFIRM: type ERASE then Enter. Esc cancels without writing.");
             }
         } else if (stage == 1) {

@@ -46,6 +46,21 @@ int main(void) {
     assert(disk_install_boot(&io, payload, sizeof payload, false, guid, NULL));
     assert(disk_data_partition(&io, &start, &len));
     assert(start == MN_DATA_START && len == SECTORS - 33 - start);
+    struct disk_boot_plan small;
+    uint8_t partition[16], expected[16];
+    memcpy(expected, guid, 16);
+    expected[15] ^= 1;
+    assert(disk_plan_boot(sizeof payload, &small));
+    assert(disk_read_installed_esp(&io, &small, guid, partition));
+    assert(!memcmp(expected, partition, 16));
+    /* Read back the exact GPT partition type, unique ID, start, and end. */
+    const unsigned offsets[] = {0, 16, 32, 40};
+    for (unsigned i = 0; i < sizeof offsets / sizeof *offsets; i++) {
+        uint8_t *field = disk + 2 * 512 + offsets[i];
+        *field ^= 1;
+        assert(!disk_read_installed_esp(&io, &small, guid, partition));
+        *field ^= 1;
+    }
     uint8_t *esp = disk + MN_ESP_START * 512;
     assert(!memcmp(esp + 82, "FAT32   ", 8) && esp[510] == 0x55 && esp[511] == 0xaa);
     uint8_t *fat = esp + 32 * 512;
@@ -78,6 +93,9 @@ int main(void) {
     struct disk_boot_plan plan;assert(disk_plan_boot(large_size,&plan));
     assert(plan.esp_sectors==256u*1024u&&plan.fat_sectors==2048);
     assert(disk_install_boot(&io,large,large_size,false,guid,NULL));
+    assert(!disk_read_installed_esp(&io, &small, guid, partition));
+    assert(disk_read_installed_esp(&io, &plan, guid, partition));
+    assert(!memcmp(expected, partition, 16));
     assert(disk_data_partition(&io,&start,&len)&&start==plan.data_start);
     assert(!memcmp(disk+plan.payload_start*512,large,large_size));
     assert(u32(esp+32)==plan.esp_sectors&&u32(esp+36)==plan.fat_sectors);

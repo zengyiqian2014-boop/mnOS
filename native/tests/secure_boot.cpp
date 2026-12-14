@@ -13,7 +13,8 @@ int main(int argc, char **argv) {
         const auto base = fs::canonical(argv[4]);
         const auto work = base / scenario;
         const bool usb = scenario == "usb-install";
-        require(scenario == "install" || usb || scenario == "installer-off" || scenario == "system-off" ||
+        const bool io_error = scenario == "write-failed";
+        require(scenario == "install" || usb || io_error || scenario == "installer-off" || scenario == "system-off" ||
                 scenario == "installer-rejected" || scenario == "system-rejected", "unknown case");
         require(fs::create_directory(work), "test directory exists");
         const bool installed = scenario.rfind("system-", 0) == 0;
@@ -25,7 +26,16 @@ int main(int argc, char **argv) {
             fs::resize_file(disk, 256ULL << 20);
         }
         fs::copy_file(vars, work / "vars.fd");
-        if (scenario == "install" || usb) {
+        if (io_error) {
+            VM vm(work, work, arch, 0, {}, iso, false, true);
+            vm.wait("mnOS: Secure Boot enforced.");
+            vm.wait("INSTALLER READY");
+            vm.wait("INSTALL CONFIRM", vm.send("\r"));
+            vm.wait("INSTALL FAIL: disk write/readback.", vm.send("ERASE\r"));
+            require(vm.output.find("INSTALL BOOT:") == std::string::npos &&
+                    vm.output.find("INSTALL PASS") == std::string::npos,
+                    "failed operation reported installation or touched boot policy");
+        } else if (scenario == "install" || usb) {
             {
                 VM vm(work, work, arch, 0, {}, iso, usb);
                 vm.wait("mnOS: Secure Boot enforced.");
@@ -38,11 +48,21 @@ int main(int argc, char **argv) {
                     vm.screenshot(base / "usb-review-zh.ppm");
                     vm.wait("INSTALL REFUSED", vm.send("ERASEX\r"), 15);
                     vm.wait("INSTALL CANCELLED", vm.send("\033"));
+                    require(vm.output.find("INSTALL BOOT:") == std::string::npos,
+                            "cancelled operation reached firmware registration");
                     vm.wait("INSTALL LANGUAGE en", vm.send("l"));
+                    vm.wait("UEFI: keep boot order.", vm.send("u"));
+                    vm.wait("UEFI: mnOS first after installation.", vm.send("u"));
                     vm.wait("INSTALLER READY", vm.send("r"));
+                } else {
+                    vm.wait("UEFI: keep boot order.", vm.send("u"));
                 }
                 vm.wait("INSTALL CONFIRM", vm.send("\r"));
-                vm.wait("INSTALL PASS", vm.send("ERASE\r"));
+                auto start = vm.send("ERASE\r");
+                vm.wait("INSTALL PASS", start);
+                require(vm.output.find(usb ? "INSTALL BOOT: mnOS first, verified." :
+                                             "INSTALL BOOT: order preserved by request.", start)
+                        != std::string::npos, "unexpected UEFI boot policy");
             }
             {
                 VM vm(work, work, arch, 1, {}, iso);

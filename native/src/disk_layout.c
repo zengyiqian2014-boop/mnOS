@@ -84,6 +84,20 @@ bool disk_plan_boot(size_t bytes,struct disk_boot_plan *p) {
     *p=(struct disk_boot_plan){sectors,MN_ESP_START+sectors,MN_ESP_START+32+2*(sectors/128)+3,(uint32_t)(sectors/128)};
     return true;
 }
+/* The installer has already checked the GPT CRC and the MNFS partition.
+ * Also verify the exact EFI partition used by the firmware boot option. */
+bool disk_read_installed_esp(const struct disk_io *io, const struct disk_boot_plan *plan,
+                             const uint8_t disk_guid[16], uint8_t esp_guid[16]) {
+    uint8_t entries[512], expected[16];
+    memcpy(expected, disk_guid, sizeof expected);
+    expected[15] ^= 1;
+    if (!io->read(io->context, 2, 1, entries) || memcmp(entries, esp_type, 16) ||
+        memcmp(entries + 16, expected, 16) || u64(entries + 32) != MN_ESP_START ||
+        u64(entries + 40) != MN_ESP_START + plan->esp_sectors - 1)
+        return false;
+    memcpy(esp_guid, entries + 16, 16);
+    return true;
+}
 bool disk_install_boot(const struct disk_io *io, const void *payload, size_t bytes, bool arm64,
                        const uint8_t guid[16], void (*progress)(unsigned)) {
     uint8_t sector[512], entries[16384], fat[4096];

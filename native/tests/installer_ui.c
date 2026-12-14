@@ -61,8 +61,12 @@ static void render(bool zh, bool arm64) {
         assert(10 + ROW_TOP + row * ROW_STEP + ROW_HEIGHT < 10 + 402);
     }
     chosen = 15;
+    first_boot = false;
+    check_frame();
     stage = 1;
     too_long = false;
+    check_frame();
+    first_boot = true;
     check_frame();
     too_long = true;
     check_frame();
@@ -71,7 +75,13 @@ static void render(bool zh, bool arm64) {
     check_frame();
     stage = 3;
     message = tr("Boot files and storage verified.", "启动文件和文件系统已校验。");
+    boot_recorded = true;
     check_frame();
+    boot_recorded = false;
+    check_frame();
+    first_boot = false;
+    check_frame();
+    first_boot = true;
     stage = 0;
     count = chosen = 0;
     check_frame();
