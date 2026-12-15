@@ -26,13 +26,13 @@ if (!publicBase.pathname.endsWith('/')) publicBase.pathname += '/';
 // Always rebuild this generated directory so removed modules cannot ship again.
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-for (const file of ['index.html', 'linux.html', 'terms.html', 'support.html', 'styles.css', 'app.mjs', 'film.mjs', 'film-scene.mjs', 'film-timing.mjs', 'catalog.mjs', 'native-builds.mjs', 'assets', 'vendor']) {
+for (const file of ['index.html', 'linux.html', 'terms.html', 'support.html', 'styles.css', 'app.mjs', 'film.mjs', 'film-scene.mjs', 'film-timing.mjs', 'catalog.mjs', 'assets', 'vendor']) {
   await cp(path.join(source, file), path.join(output, file), { recursive: true });
 }
 // Keep both pages on the same UI revision after deployment. A cached old script
 // must not select a native image on the new independent Linux download page.
 const revision = createHash('sha256');
-for (const file of ['styles.css', 'app.mjs', 'film.mjs', 'film-scene.mjs', 'film-timing.mjs', 'catalog.mjs', 'native-builds.mjs']) {
+for (const file of ['styles.css', 'app.mjs', 'film.mjs', 'film-scene.mjs', 'film-timing.mjs', 'catalog.mjs']) {
   revision.update(await readFile(path.join(source, file)));
 }
 const version = revision.digest('hex').slice(0, 16);
@@ -45,7 +45,6 @@ for (const file of ['index.html', 'linux.html', 'terms.html', 'support.html']) {
   await writeFile(path.join(output, file), html);
 }
 const script = (await readFile(path.join(source, 'app.mjs'), 'utf8'))
-  .replace("from './native-builds.mjs'", `from './native-builds.mjs?v=${version}'`)
   .replace("from './catalog.mjs'", `from './catalog.mjs?v=${version}'`)
   .replace("from './film.mjs'", `from './film.mjs?v=${version}'`);
 await writeFile(path.join(output, 'app.mjs'), script);

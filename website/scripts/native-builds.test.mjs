@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nativeBuild } from '../native-builds.mjs';
+import { nativeBuild } from '../catalog.mjs';
 
 const sha = 'a'.repeat(40);
 const repo = { full_name: 'zengyiqian2014-boop/mnOS', id: 1418872707 };

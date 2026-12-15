@@ -1,10 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { handleRequest, PUBLIC_ORIGIN, SOURCE_ORIGIN, SOURCE_PREFIX } from './worker.mjs';
 
 const origin = SOURCE_ORIGIN + SOURCE_PREFIX;
 const request = (path = '/', options) => new Request(PUBLIC_ORIGIN + path, options);
 const neverFetch = () => { throw new Error('Unexpected origin request'); };
+
+test('the gateway serves every local module used by the download page and film', async () => {
+  const modules = new Set(['/app.mjs']);
+  for (const path of modules) {
+    const response = await handleRequest(request(path + '?v=123'), async () =>
+      new Response('', { headers: { 'Content-Type': 'text/javascript' } }));
+    assert.equal(response.status, 200, path);
+    const source = await readFile(new URL('../../website' + path, import.meta.url), 'utf8');
+    for (const [, ref] of source.matchAll(/(?:from\s*|import\s*\(\s*)['"](\.\.?\/[^'"\s]+\.m?js)['"]/g)) {
+      modules.add(new URL(ref, PUBLIC_ORIGIN + path).pathname);
+    }
+  }
+  assert.ok(modules.has('/catalog.mjs'));
+  assert.ok(modules.has('/film-scene.mjs'));
+});
 
 test('root, Linux page and versioned module map to the original project path', async () => {
   for (const [path, expected] of [

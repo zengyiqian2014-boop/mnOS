@@ -1,6 +1,5 @@
-import { REPOSITORY, readCatalog, findImage, formatBytes } from './catalog.mjs';
+import { REPOSITORY, readCatalog, findImage, formatBytes, nativeBuild } from './catalog.mjs';
 import { mountFilm } from './film.mjs';
-import { nativeBuild } from './native-builds.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];

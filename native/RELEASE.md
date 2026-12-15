@@ -8,6 +8,8 @@ AMD64 和 ARM64 均启动 mnOS 自研内核。每个 Actions 测试包只有一�
 | native-lite | 自研桌面和密码登录。无额外认证方式和 Linux 客体。 |
 | native-apps | 自研桌面，另含离线 Linux 客体、APT、Firefox ESR 和 Mousepad。首次启动应用须确认，默认关闭。 |
 
+[从官网下载测试镜像](https://mnos.micronull.cn/#native-builds) · [查看纯自研版构建](https://github.com/zengyiqian2014-boop/mnOS/actions/workflows/native-desktop.yml?query=branch%3Amain+event%3Apush) · [查看应用版构建](https://github.com/zengyiqian2014-boop/mnOS/actions/workflows/native-linux-guest.yml?query=branch%3Amain+event%3Apush)
+
 ## 先在虚拟机试用
 
 1. 解压后用 `sha256sum -c SHA256SUMS` 校验文件，macOS 可用 `shasum -a 256 -c SHA256SUMS`。工作流页面的 SHA-256 对应整个 ZIP，包内的校验值对应解压出的文件。
