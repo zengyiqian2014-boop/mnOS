@@ -1,5 +1,6 @@
-import { RAW_CATALOG, REPOSITORY, readCatalog, findImage, formatBytes } from './catalog.mjs';
+import { REPOSITORY, readCatalog, findImage, formatBytes } from './catalog.mjs';
 import { mountFilm } from './film.mjs';
+import { nativeBuild } from './native-builds.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -140,35 +141,44 @@ const consentDialog = $('#download-consent');
 const consentAgree = $('#consent-agree');
 const consentDownload = $('#consent-download');
 let pendingImage = null;
-downloadButton.addEventListener('click', () => {
-  if (!selectedImage) return;
+let returnFocus = downloadButton;
+function confirmDownload(image, button) {
+  if (!image || consentDialog.open) return;
   // Freeze the exact selection: a live catalog refresh must not change the
   // image to which the user is agreeing while the dialog is open.
-  pendingImage = { ...selectedImage };
+  pendingImage = { ...image };
+  returnFocus = button;
   consentAgree.checked = false;
   consentDownload.disabled = true;
-  $('#consent-image').textContent = decodeURIComponent(new URL(pendingImage.url).pathname.split('/').pop());
+  $('#consent-image').textContent = image.expires ? image.name + ' · 未签名测试包' :
+    decodeURIComponent(new URL(pendingImage.url).pathname.split('/').pop());
   consentDialog.showModal();
-});
+}
+downloadButton.addEventListener('click', () => confirmDownload(selectedImage, downloadButton));
 consentAgree.addEventListener('change', () => { consentDownload.disabled = !consentAgree.checked; });
 $('#consent-cancel').addEventListener('click', () => consentDialog.close());
 consentDialog.addEventListener('close', () => {
   pendingImage = null;
   consentAgree.checked = false;
   consentDownload.disabled = true;
-  downloadButton.focus({ preventScroll: true });
+  returnFocus.focus({ preventScroll: true });
 });
 $('#consent-form').addEventListener('submit', event => {
   event.preventDefault();
   if (!consentAgree.checked || !pendingImage) return;
-  const url = pendingImage.url;
+  const { url, expires } = pendingImage;
   consentDownload.disabled = true;
   consentDialog.close();
+  if (expires && expires <= Date.now()) {
+    $('#build-result').hidden = true;
+    $('#build-status').textContent = '测试包已过期，请重新查询。';
+    return;
+  }
   window.location.assign(url);
 });
 $('#copy-checksum').addEventListener('click', () => { if (selectedImage) copy(selectedImage.sha256, 'SHA-256 校验值已复制'); });
 
-async function fetchCatalog(url) {
+async function fetchJSON(url) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
@@ -176,26 +186,79 @@ async function fetchCatalog(url) {
     if (!response.ok) throw new Error('Catalog unavailable');
     const text = await response.text();
     if (text.length > 8 * 1024 * 1024) throw new Error('Catalog too large');
-    return readCatalog(JSON.parse(text));
+    return JSON.parse(text);
   } finally { clearTimeout(timeout); }
 }
-function catalogStatus(live) {
-  const date = catalog.updated?.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }) ?? '未知';
-  $('#catalog-status').textContent = live ? `统一资源目录 · 更新于 ${date}` : `使用页面附带的目录 · ${date} · 可通过完整资源入口查看最新发布`;
+async function fetchCatalog(url) { return readCatalog(await fetchJSON(url)); }
+
+const builds = $('#native-builds');
+if (builds && edition === 'native') {
+  const sha = builds.dataset.nativeSha;
+  const arch = $('#build-arch'), kind = $('#build-kind'), check = $('#build-check');
+  const status = $('#build-status'), result = $('#build-result'), run = $('#build-run');
+  const download = $('#build-download');
+  const guidance = status.textContent;
+  let generation = 0;
+  let selected = null;
+  function clear() {
+    generation++;
+    selected = null;
+    check.disabled = false;
+    result.hidden = true;
+    status.textContent = guidance;
+    const workflow = kind.value === 'apps' ? 'native-linux-guest' : 'native-desktop';
+    run.href = REPOSITORY + '/actions/workflows/' + workflow + '.yml?query=branch%3Amain+event%3Apush';
+  }
+  if (/^[0-9a-f]{40}$/.test(sha)) {
+    $('#build-source').href = REPOSITORY + '/blob/' + sha + '/native/RELEASE.md';
+    $('#build-source').textContent = '安装说明 · ' + sha.slice(0, 7) + ' ↗';
+  } else {
+    // Unbound local website exports still provide a link to the QA logs.
+    $('.native-build-controls').hidden = true;
+  }
+  arch.addEventListener('change', clear);
+  kind.addEventListener('change', clear);
+  check.addEventListener('click', async () => {
+    clear();
+    const request = generation;
+    check.disabled = true;
+    status.textContent = '正在核对提交和构建记录…';
+    try {
+      const file = await nativeBuild(sha, kind.value, arch.value, fetchJSON);
+      if (request !== generation) return;
+      if (file.page) run.href = file.page;
+      if (file.state !== 'ready') {
+        status.textContent = {
+          running: '该架构的测试还在进行中，完成后可再次查询。',
+          failed: '这次构建没有通过全部测试，暂不提供下载。',
+          missing: '该提交暂无可用测试包，或归档已过期。'
+        }[file.state];
+        return;
+      }
+      selected = file;
+      status.textContent = file.name + ' · ' + formatBytes(file.bytes) + ' · 到期时间 ' +
+        new Date(file.expires).toLocaleString('zh-CN');
+      $('#build-digest').textContent = 'ZIP SHA-256  ' + file.sha256;
+      result.hidden = false;
+    } catch {
+      if (request === generation) status.textContent = '暂时无法读取 GitHub，请稍后重试或查看构建记录。';
+    } finally {
+      if (request === generation) check.disabled = false;
+    }
+  });
+  download.addEventListener('click', () => confirmDownload(selected, download));
 }
 async function loadDownloads() {
-  try { catalog = await fetchCatalog('./catalog.json'); catalogStatus(false); renderDownload(); } catch { /* Try the live source too. */ }
+  // Pages verifies the clearsigned catalog before deploying. Keep that
+  // snapshot authoritative even if the raw resource branch changes later.
   try {
-    const latest = await fetchCatalog(RAW_CATALOG);
-    if (!catalog || !catalog.updated || (latest.updated && latest.updated >= catalog.updated)) {
-      catalog = latest;
-      catalogStatus(true);
-      renderDownload();
-    }
+    catalog = await fetchCatalog('./catalog.json');
+    const date = catalog.updated?.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }) ?? '未知';
+    $('#catalog-status').textContent = '已发布镜像 · 目录更新于 ' + date;
   } catch {
-    if (catalog) catalogStatus(false);
-    else { $('#catalog-status').textContent = '资源服务暂不可用，请访问完整资源入口。'; renderDownload(); }
+    $('#catalog-status').textContent = '资源目录暂不可用，请查看 GitHub 发布记录。';
   }
+  renderDownload();
 }
 loadDownloads();
 $('#year').textContent = String(new Date().getFullYear());

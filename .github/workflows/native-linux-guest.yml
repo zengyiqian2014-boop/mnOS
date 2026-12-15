@@ -8,6 +8,7 @@ on:
       - 'live/src/install-notice.hpp'
       - 'live/src/mnos-locale.h'
       - '.github/scripts/*native-guest-evidence.sh'
+      - '.github/scripts/native-ci-image.sh'
       - '.github/workflows/native-linux-guest.yml'
   push:
     branches: [main]
@@ -17,6 +18,7 @@ on:
       - 'live/src/install-notice.hpp'
       - 'live/src/mnos-locale.h'
       - '.github/scripts/*native-guest-evidence.sh'
+      - '.github/scripts/native-ci-image.sh'
       - '.github/workflows/native-linux-guest.yml'
 permissions:
   contents: read
@@ -183,5 +185,27 @@ jobs:
         with:
           name: native-linux-guest-release
           path: release/
+          retention-days: 14
+          compression-level: 0
+      - name: Prepare a separate tested download for each architecture
+        if: github.event_name == 'push'
+        run: |
+          for arch in amd64 arm64; do
+            bash .github/scripts/native-ci-image.sh apps "$arch" release
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-apps-amd64
+          path: ci-images/apps-amd64/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-apps-arm64
+          path: ci-images/apps-arm64/
+          if-no-files-found: error
           retention-days: 14
           compression-level: 0

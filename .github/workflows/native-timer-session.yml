@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'native/RELEASE.md'
       - '.github/scripts/native-timer-*'
       - '.github/scripts/build-native-timer-session.sh'
       - '.github/workflows/native-timer-session.yml'

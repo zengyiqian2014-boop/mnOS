@@ -15,7 +15,7 @@ on:
       release_tag:
         description: Native edition preview tag matching the built filenames
         required: true
-        default: v0.13-native-preview.1
+        default: v0.14-native-preview.1
       authentication_run:
         description: Successful authentication run at the same source commit
         required: true
@@ -254,6 +254,10 @@ jobs:
           (cd release && shopt -s nullglob && files=(*.iso *.tar *.tar.part-* *.tar.gz *.config *.txt *.md *.tsv SOURCES.sha256 SOURCE-ARCHIVES.sha256) && sha256sum "${files[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
           cat > /tmp/native-notes.md <<EOF
           自研 C / 汇编内核和原生 GUI，AMD64 / ARM64 图形安装 ISO。
+
+          本次更新涵盖安装目标核对、写入与回读进度、无串口登录、锁屏清屏、ARM64 时间和指针输入、原生文件工作区及客体调度。应用环境的可用性以安装镜像的实际内容为准。Firefox 图形回归现在要求连续两次完整绘制。
+
+          安装会清空选中的目标磁盘，建议使用空白虚拟磁盘。压缩测试归档与这里的独立 ISO 大小不同。安装和验证范围详见 [自研版说明](https://github.com/$GH_REPO/blob/$SOURCE_SHA/native/RELEASE.md)。
 
           新增 C++ Debian 软件包桥接器。原生终端 linux convert 包名 调用签名仓库中的 APT 安装，linux inspect /root/软件.deb 检查客体里的 DEB，linux convert /root/软件.deb 导入兼容包并交给 APT 解决依赖。应用中心提供包名输入和 DEB 文件选择，检查、安装、确认及错误输出在终端中显示；成功后自动刷新桌面条目，linux open ID.desktop 可启动安装的图形程序。导入先创建私有副本，验证包名与架构；本地包保留信任确认，APT 保留依赖和磁盘用量确认。路径属于 Linux 客体，不会自动复制宿主文件。
 

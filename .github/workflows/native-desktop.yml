@@ -1,5 +1,8 @@
 name: Native desktop installation
 on:
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native-desktop.yml', '.github/scripts/native-ci-image.sh']
   workflow_dispatch:
     inputs:
       release_tag:
@@ -22,7 +25,7 @@ jobs:
       !cancelled() && (needs.policy.result == 'success' ||
       (needs.policy.result == 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.release_tag == '')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -55,6 +58,56 @@ jobs:
         with:
           name: native-desktop-release
           path: release/
+          retention-days: 14
+      - name: Install Lite from a clean tree and test boot without the ISO
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lite" lite-media
+          git archive --format=tar HEAD native | tar -xf - -C "$RUNNER_TEMP/lite"
+          docker run --rm --user "$(id -u):$(id -g)" --network none \
+            -v "$RUNNER_TEMP/lite/native:/native" -w /native mnos-native-builder bash -euc '
+            FLAVOR=lite GUEST=0 bash installer/build.sh
+            c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/desktop_vm.cpp -o build/desktop-vm
+            for arch in amd64 arm64; do
+              MNOS_TEST_LITE=1 build/desktop-vm build/desktop "$arch"
+            done'
+          cp release/{SOURCE_COMMIT.txt,native-source.tar.gz} lite-media/
+          for arch in amd64 arm64; do
+            cp "$RUNNER_TEMP/lite/native/build/desktop/mnOS-0.4-desktop-installer-lite-$arch.iso" "lite-media/mnOS-native-lite-$arch.iso"
+          done
+          (cd lite-media && sha256sum *.iso > SHA256SUMS)
+          for arch in amd64 arm64; do
+            bash .github/scripts/native-ci-image.sh full "$arch" release
+            bash .github/scripts/native-ci-image.sh lite "$arch" lite-media
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-full-amd64
+          path: ci-images/full-amd64/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-full-arm64
+          path: ci-images/full-arm64/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-lite-amd64
+          path: ci-images/lite-amd64/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: native-lite-arm64
+          path: ci-images/lite-arm64/
+          if-no-files-found: error
           retention-days: 14
   publish:
     needs: desktop

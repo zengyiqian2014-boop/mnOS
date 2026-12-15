@@ -2,6 +2,10 @@
 
 [**mnOS 官网 / Explore mnOS**](https://zengyiqian2014-boop.github.io/mnOS/) · [统一资源 / Downloads](https://github.com/zengyiqian2014-boop/mnOS/tree/resources)
 
+**自研内核 0.14 测试版** · [按架构选择安装包](https://zengyiqian2014-boop.github.io/mnOS/#native-builds) · [安装说明](native/RELEASE.md)。
+Full 和 Lite 仅含自研系统，应用版另含可选 Linux 客体。GitHub Actions 测试包需要登录，保留 14 天。
+测试 ISO 未签名。[已发布版本](https://github.com/zengyiqian2014-boop/mnOS/releases) 单独列出。
+
 **认证功能预览：** 密码 + 验证器、安装绑定、扫码/手动填写和设置开关已接入源码。
 详见[实际行为、测试与限制](AUTHENTICATION.md)。Linux Full 源码已接入 PAM 附加人脸验证，
 使用受保护的加密模板和一次性人脸恢复码。普通摄像头没有可信深度，实体摄像头和防伪测试仍待完成。自研版 0.6 Preview 1 已包含通过测试的认证改动；Linux 2.1 ISO

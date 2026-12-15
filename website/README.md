@@ -18,7 +18,7 @@ domain configuration and domain-administrator handoff. It retains this Pages
 address as its origin; do not enable a Pages custom-domain redirect for it.
 
 ```sh
-node --test website/scripts/catalog.test.mjs website/scripts/film-unit.test.mjs
+node --test website/scripts/catalog.test.mjs website/scripts/film-unit.test.mjs website/scripts/native-builds.test.mjs
 node website/scripts/serve.mjs
 # Open http://127.0.0.1:4173
 node website/scripts/build.mjs
@@ -52,11 +52,18 @@ animation clock, with no audio element, music configuration or third-party playe
 
 Downloads are selected from the published resource catalog by edition, image
 profile and CPU architecture. Unpublished combinations have no download link.
-The page includes a fallback catalog and tries the live GitHub Raw JSON catalog.
-Remote values are treated as data and only release URLs in this exact repository
-are accepted. The browser does **not** perform OpenPGP verification; the deployment
-workflow verifies the signed fallback and the operating-system updater verifies
-its own signed catalog. The page links signatures and displays asset SHA-256.
+Pages verifies the signed catalog with the pinned public key during deployment.
+The selector reads this same-origin snapshot, accepts only this repository's
+release URLs and displays each ISO's SHA-256. A new raw JSON file cannot replace
+the verified snapshot at runtime. The OS updater verifies its own signed catalog.
+
+The Native 0.14 testing section only queries GitHub after a user requests a
+build. A successful main push must match the pinned source SHA, repository,
+workflow, architecture and flavor. Expired or missing artifacts have no
+download button. The ZIP digest is distinct from the inner ISO checksums.
+For an independent static export provide MNOS_NATIVE_BUILD_SHA and set
+MNOS_SITE_CATALOG to a previously verified catalog. Without a build SHA the
+export links to CI records only.
 
 Motion respects `prefers-reduced-motion` and the persistent pause control. The
 renderer caps pixel ratio at 1.5 on desktop and 1.25 on phones, reducing it to 1

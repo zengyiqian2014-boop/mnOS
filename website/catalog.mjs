@@ -1,5 +1,4 @@
 export const REPOSITORY = 'https://github.com/zengyiqian2014-boop/mnOS';
-export const RAW_CATALOG = 'https://raw.githubusercontent.com/zengyiqian2014-boop/mnOS/resources/catalog.json';
 
 // A catalog can select a release asset, never arbitrary markup or an external
 // executable URL. The system updater separately verifies the OpenPGP signature.

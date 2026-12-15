@@ -4,6 +4,12 @@
 
 [English](README.md) | [中文](README.zh.md)
 
+**Native 0.14 test builds** · [Choose an AMD64 or ARM64 installer](https://zengyiqian2014-boop.github.io/mnOS/#native-builds) · [Build and installation notes](native/RELEASE.md).
+All three images boot the original mnOS kernel. Full and Lite are standalone.
+The apps image includes an optional Linux guest. GitHub Actions downloads require
+sign-in and expire after 14 days. These unsigned CI images are separate from
+the [published releases](https://github.com/zengyiqian2014-boop/mnOS/releases).
+
 **Authentication preview:** optional password + authenticator enrollment,
 QR/manual pairing and settings controls. See [implemented behavior and tests](AUTHENTICATION.md).
 Linux Full source now includes additional PAM face verification with protected

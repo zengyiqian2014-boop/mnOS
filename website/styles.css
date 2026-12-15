@@ -157,3 +157,24 @@ body{background:radial-gradient(ellipse at 90% 28%,#0c1a2b77,transparent 35%),li
 }
 @media(max-width:350px){.film-webgl .film-copy h2{font-size:26px}.film-webgl .film-copy>p:last-child{font-size:10px}.film-ready .film-topline{letter-spacing:0}.film-title h1{font-size:82px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+/* Native CI builds use their own controls, independent of the signed catalog. */
+.native-builds{margin:28px 0 0;padding:clamp(20px,3vw,38px);border:1px solid #add5ff26;border-radius:22px;background:linear-gradient(130deg,#c1dcff0a,#09122277 60%,#80edda09)}
+.native-builds [hidden]{display:none}
+.native-build-header,.native-build-controls,.native-builds #build-result{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.native-builds #build-result[hidden]{display:none}
+.native-build-header{justify-content:space-between;gap:10px}
+.native-build-header h3{font-size:clamp(20px,2.4vw,26px);font-weight:550;letter-spacing:-.02em}
+.native-builds a{color:var(--mint);font-size:13px}
+.native-builds a:hover{text-decoration:underline}
+.native-builds p{color:#adbacb;font-size:14px;line-height:1.85;margin:14px 0;overflow-wrap:anywhere}
+.native-build-controls{margin:22px 0;align-items:flex-end}
+.native-build-controls label{display:grid;gap:9px;font-size:12px;color:#adc1d4;flex:1 0 145px;min-width:0}
+.native-build-controls label:nth-of-type(2){flex:2 1 240px}
+.native-build-controls select{box-sizing:border-box;width:100%;min-width:0;border-radius:12px;border:1px solid #ccddff38;padding:0 13px;color:#eef6fa;background:#101722;font:inherit;font-size:15px;height:48px}
+.native-builds .button{min-height:48px;cursor:pointer;font-size:14px}
+#build-check{color:var(--mint);border:1px solid #b5e8e14a;background:#b5e8e10d}
+#build-check:hover{background:#b5e8e11f}
+#build-result{margin:14px 0 24px}
+#build-digest{color:#bccadb;overflow-wrap:anywhere;font-size:12px;line-height:1.65;flex:1 1 300px}
+@media(max-width:620px){.native-build-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:13px}.native-builds .button{width:100%}}
