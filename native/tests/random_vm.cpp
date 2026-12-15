@@ -58,7 +58,11 @@ struct Guest {
         wait(expected,start);
     }
     void enrollment(bool succeeds) {
-        wait("AUTH PROMPT: New username");enter("demo","New password (12+ characters)");
+        wait("AUTH PROMPT: New username");
+        check(output.find(succeeds ? "Stack protector: randomized, read-only"
+                                   : "Stack protector: terminator only, read-only (no secure RNG)")
+              !=std::string::npos,"Stack protection status does not match available entropy");
+        enter("demo","New password (12+ characters)");
         enter("ordinarytest491","Confirm new password");
         enter("ordinarytest491",succeeds?"Set a separate password for root":"No secure RNG");
         if(succeeds) {
@@ -85,6 +89,22 @@ int main(int argc,char **argv) {
                 "-kernel",(build/"arm64/Image").string()},out/(rng?"rng-arm-cpu.log":"rng-arm-missing.log"));
             vm.enrollment(rng);
             std::cout<<"PASS ARM "<<(rng?"RNDR":"no RNG")<<": no VirtIO/UEFI entropy, enrollment "<<(rng?"completed":"refused")<<std::endl;
+        }
+        for(const std::string mode:{"amd64","arm64","arm64-fallback"}) {
+            const bool amd=mode=="amd64", fallback=mode=="arm64-fallback";
+            std::vector<std::string> args;
+            if(amd) args={"qemu-system-x86_64","-machine","q35","-cpu","max,rdrand=off",
+                          "-vga","std","-cdrom",(build/"native-demo.iso").string()};
+            else args={"qemu-system-aarch64","-machine","virt,gic-version=3","-cpu",fallback?"max":"cortex-a53",
+                       "-global","virtio-mmio.force-legacy=false","-kernel",(build/"arm64/Image").string()};
+            args.insert(args.end(),{"-object","rng-random,id=bad,filename=/dev/zero","-device",
+                                    amd?"virtio-rng-pci,rng=bad":"virtio-rng-device,rng=bad"});
+            Guest vm(args,out/("rng-fixed-"+mode+".log"));
+            vm.enrollment(fallback);
+            check(vm.output.find(amd?"RNG: VirtIO PCI":"VirtIO-MMIO driver ready, device 4")
+                  !=std::string::npos,"The fixed-output device was not present");
+            std::cout<<"PASS "<<mode<<" fixed-output VirtIO RNG rejected, "
+                     <<(fallback?"RNDR fallback completed enrollment":"enrollment refused")<<std::endl;
         }
         return 0;
     }catch(const std::exception &e){std::cerr<<e.what()<<std::endl;return 1;}

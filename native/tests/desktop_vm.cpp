@@ -18,6 +18,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include "browser_frame.hpp"
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -63,23 +64,6 @@ static bool guest_frame_changed(const fs::path &before,const fs::path &after,uns
     }
     return changed>(size_t)width*height/20;
 }
-static bool browser_rendered(const fs::path &path,unsigned x,unsigned y,unsigned width,unsigned height) {
-    std::ifstream image(path,std::ios::binary);std::string magic;unsigned w=0,h=0,max=0;
-    image>>magic>>w>>h>>max;
-    require(magic=="P6"&&w&&h&&w<=8192&&h<=8192&&max==255,"browser PPM header");
-    require(x+width<=w&&y+height<=h,"browser framebuffer rectangle");
-    image.get();size_t pink=0,cyan=0;
-    for(size_t i=0;i<(size_t)w*h;i++) {
-        unsigned char rgb[3];image.read((char *)rgb,3);require((bool)image,"truncated browser framebuffer");
-        unsigned px=i%w,py=i/w;
-        if(px<x||px>=x+width||py<y||py>=y+height)continue;
-        if(rgb[0]==0xe3&&rgb[1]==0x43&&rgb[2]==0x97)pink++;
-        if(rgb[0]==0x59&&rgb[1]==0xd6&&rgb[2]==0xea)cyan++;
-    }
-    // These blocks exist only after our page's JavaScript paints its canvas.
-    // A running process, empty window or first-run page cannot satisfy this.
-    return pink>200&&cyan>200;
-}
 static pid_t launch(const std::vector<std::string> &args) {
     pid_t p = fork();
     require(p >= 0, "fork");
@@ -112,57 +96,92 @@ struct VM {
     int serial = -1, monitor = -1;
     std::string output;
     fs::path log;
+    enum class Input { Serial, Local, FirmwareUSB };
     VM(const fs::path &build, const fs::path &work, const std::string &arch, unsigned phase,
-       const std::vector<std::string> &extra = {})
+       const std::vector<std::string> &extra = {}, const fs::path &verified_media = {},
+       bool usb_install = false, bool fail_writes = false, Input input = Input::Serial)
         : log(build / ("desktop-" + arch + "-" + std::to_string(phase) + ".log")) {
         std::ofstream(log).close();
         auto disk = work / "disk.img", vars = work / "vars.fd",
              socket = work / ("serial" + std::to_string(phase)),
              qmp = work / ("qmp" + std::to_string(phase));
         std::vector<std::string> a;
-        if (arch == "arm64")
-            a = {"qemu-system-aarch64",
-                 "-machine",
-                 "virt,gic-version=3,acpi=off",
-                 "-bios",
-                 firmware("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"),
-                 "-device",
+        if (fail_writes) {
+            // Fail guest writes to the disposable installation target only.
+            const auto faults = work / "disk-errors.conf";
+            std::ofstream(faults) << "[inject-error]\nevent = \"write_aio\"\nerrno = \"5\"\n"
+                                     "once = \"off\"\nimmediately = \"on\"\n";
+            disk = "blkdebug:" + faults.string() + ":" + disk.string();
+        }
+        const bool secure = !verified_media.empty();
+        if (secure) require(fs::is_regular_file(vars), "test needs private UEFI variables");
+        if (arch == "arm64") {
+            a = {"qemu-system-aarch64", "-machine", "virt,gic-version=3,acpi=off"};
+            if (secure)
+                a.insert(a.end(), {"-drive", "if=pflash,format=raw,unit=0,readonly=on,file=" +
+                                   firmware("/usr/share/AAVMF/AAVMF_CODE.secboot.fd"),
+                                   "-drive", "if=pflash,format=raw,unit=1,file=" + vars.string()});
+            else
+                a.insert(a.end(), {"-bios", firmware("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")});
+            a.insert(a.end(), {"-device",
                  "ramfb",
                  "-global",
                  "virtio-mmio.force-legacy=false",
                  "-device",
-                 "virtio-rng-device",
-                 "-device",
-                 "virtio-keyboard-device",
-                 "-device",
-                 "virtio-mouse-device",
-                 "-drive",
+                 "virtio-rng-device"});
+            if (input == Input::FirmwareUSB)
+                a.insert(a.end(), {"-device", "qemu-xhci,id=installerusb",
+                                   "-device", "usb-kbd,bus=installerusb.0"});
+            else
+                a.insert(a.end(), {"-device", "virtio-keyboard-device"});
+            a.insert(a.end(), {"-device", "virtio-mouse-device", "-drive",
                  "file=" + disk.string() + ",format=raw,if=none,id=data",
-                 "-device",
-                 "virtio-blk-device,drive=data"};
-        else {
-            if (phase == 0)
+                 "-device", "virtio-blk-device,drive=data"});
+        } else {
+            if (phase == 0 && !secure)
                 fs::copy_file(firmware("/usr/share/OVMF/OVMF_VARS_4M.fd"), vars);
-            a = {"qemu-system-x86_64",
-                 "-drive",
-                 "if=pflash,format=raw,readonly=on,file=" + firmware("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+            a = {"qemu-system-x86_64"};
+            if (secure) {
+                // SMM-protected OVMF needs Q35. Keep the disk on a real PIIX
+                // IDE device so the native ATA driver can still reach it.
+                a.insert(a.end(), {"-machine", "q35,smm=on", "-global",
+                    "driver=cfi.pflash01,property=secure,value=on", "-device", "piix3-ide,id=ata"});
+            }
+            a.insert(a.end(), {"-drive",
+                 "if=pflash,format=raw,readonly=on,file=" + firmware(secure ?
+                     "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd" : "/usr/share/OVMF/OVMF_CODE_4M.fd"),
                  "-drive",
                  "if=pflash,format=raw,file=" + vars.string(),
                  "-vga",
                  "std",
                  "-device",
-                 "virtio-rng-pci",
-                 "-drive",
-                 "file=" + disk.string() + ",format=raw,if=ide,index=0,id=systemdisk"};
+                 "virtio-rng-pci"});
+            if (secure)
+                a.insert(a.end(), {"-drive", "file=" + disk.string() + ",format=raw,if=none,id=systemdisk",
+                                   "-device", "ide-hd,bus=ata.0,drive=systemdisk"});
+            else
+                a.insert(a.end(), {"-drive","file=" + disk.string() + ",format=raw,if=ide,index=0,id=systemdisk"});
         }
         if (const char *data = std::getenv("MNOS_QEMU_DATA")) {
             a.push_back("-L"); a.push_back(data);
         }
         if (phase == 0) {
-            a.push_back("-cdrom");
-            a.push_back((build / (std::string("mnOS-0.4-desktop-installer") + (std::getenv("MNOS_TEST_LITE")?"-lite-":"-") + arch + ".iso")).string());
-            a.push_back("-boot");
-            a.push_back("order=d");
+            const auto iso = secure ? verified_media :
+                build / (std::string("mnOS-0.4-desktop-installer") +
+                         (std::getenv("MNOS_TEST_LITE") ? "-lite-" : "-") + arch + ".iso");
+            if (usb_install) {
+                // A raw write leaves space after the ISO. Only the USB device
+                // has a boot index, so firmware can skip the internal disk.
+                auto stick = work / "stick.img";
+                require(fs::file_size(iso) < (8ULL << 30), "USB fixture size");
+                fs::copy_file(iso, stick);
+                fs::resize_file(stick, 8ULL << 30);
+                a.insert(a.end(), {"-device", "qemu-xhci,id=fixtureusb", "-drive",
+                    "file=" + stick.string() + ",format=raw,if=none,id=stick,snapshot=on",
+                    "-device", "usb-storage,removable=on,bus=fixtureusb.0,drive=stick,bootindex=1"});
+            } else {
+                a.insert(a.end(), {"-cdrom", iso.string(), "-boot", "order=d"});
+            }
         }
         // Accelerate the development VM when available. This executes the
         // original mnOS host on a CPU; its RV64 Linux guest still uses our
@@ -194,7 +213,8 @@ struct VM {
                                                  "-qmp",
                                                  "unix:" + qmp.string() + ",server=on,wait=off",
                                                  "-serial",
-                                                 "unix:" + socket.string() + ",server=on,wait=on"};
+                                                 input != Input::Serial ? "none" :
+                                                     "unix:" + socket.string() + ",server=on,wait=on"};
         a.insert(a.end(), common.begin(), common.end());
         if (std::getenv("MNOS_TEST_LINUX_GUEST")) {
             a.insert(a.end(), {"-netdev", "user,id=guestnet", "-device",
@@ -202,7 +222,7 @@ struct VM {
         }
         a.insert(a.end(), extra.begin(), extra.end());
         pid = launch(a);
-        serial = connect_socket(socket);
+        if (input == Input::Serial) serial = connect_socket(socket);
         monitor = connect_socket(qmp);
         qmp_command("{\"execute\":\"qmp_capabilities\"}");
     }
@@ -351,13 +371,26 @@ struct VM {
     void page_key(const std::string &name,unsigned page) {
         auto mark=output.size();key(name);wait("UI: page "+std::to_string(page),mark);
     }
-    void mouse_move(int dx, int dy) {
+    void mouse_move(int dx, int dy, bool pace=true) {
         qmp_command("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":"
                     "\"rel\",\"data\":{\"axis\":\"x\",\"value\":" +
                     std::to_string(dx) +
                     "}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":" +
                     std::to_string(dy) + "}}]}}");
-        std::this_thread::sleep_for(150ms);
+        if(pace)std::this_thread::sleep_for(150ms);
+    }
+    // QEMU's VirtIO mouse can report a group of movements between two
+    // timer polls. Missing even one 32-40 px step lands below the menu bar.
+    void arm_pointer_burst(int height) {
+        mouse_move(-32767, -32767);
+        const int step = height >= 659 ? 40 : 32;
+        mouse_move(60, 18 + 16 * step);
+        auto mark=output.size();
+        for(unsigned i=0;i<16;i++)
+            mouse_move(0, -step, false);
+        mouse_click();
+        wait("DESKTOP: launcher opened by pointer",mark,20);
+        key("esc");
     }
     void mouse_click() {
         for (bool down : {true, false}) {
@@ -391,6 +424,80 @@ struct VM {
         wait("DESKTOP READY: original native GUI");
     }
 };
+static void select_native_file(VM &vm,const std::string &path) {
+    // Use the public keyboard path, without assuming on-disk B-tree order.
+    auto mark=vm.output.size();vm.key("ctrl-l");
+    vm.wait("FILES: folder ",mark);
+    for(unsigned row=0;row<64;row++) {
+        mark=vm.output.size();vm.key("down");vm.wait("FILES: selected ",mark,15);
+        const auto selected=vm.output.find("FILES: selected ",mark);
+        vm.wait("\n",selected,15);
+        if(vm.output.find("FILES: selected "+path+"\n",mark)!=std::string::npos)return;
+    }
+    throw std::runtime_error("Native file not found in current directory: "+path);
+}
+static void native_workspace(VM &vm,const fs::path &build,const std::string &arch) {
+    const std::string home="/disk/home/demo", folder=home+"/workspace";
+    vm.send("mkdir "+folder+"\n");
+    vm.command("write \""+folder+"/source note.txt\" original-data","OUT: written and flushed");
+    vm.send("mkdir "+folder+"/archive\n");
+    auto mark=vm.send(std::string(1,(char)0x82));vm.wait("UI: page 1",mark);
+    select_native_file(vm,folder);
+    mark=vm.send("\n");vm.wait("FILES: folder "+folder+"\n",mark);
+    select_native_file(vm,folder+"/source note.txt");
+    mark=vm.send("\n");vm.wait("EDITOR: opened "+folder+"/source note.txt",mark);
+    // Keep the text and focus change on the same ordered UART path. A PS/2
+    // F2 can otherwise overtake the last 'd' and open a Files folder dialog.
+    mark=vm.send("-edited"+std::string(1,(char)0x82));vm.wait("UI: page 1",mark);
+    select_native_file(vm,folder+"/source note.txt");
+    mark=vm.send("rrenamed note.txt\n");vm.wait("FILES: renamed "+folder+"/renamed note.txt",mark);
+    vm.page_key("f3",2);mark=vm.send(std::string(1,'\x13'));
+    vm.wait("EDITOR: saved "+folder+"/renamed note.txt",mark);
+    vm.page_key("f2",1);select_native_file(vm,folder+"/renamed note.txt");
+    vm.send(std::string(1,'\x03'));mark=vm.send(std::string(1,'\x16')+"copy note.txt\n");
+    vm.wait("FILES: copied "+folder+"/copy note.txt",mark);
+    select_native_file(vm,folder+"/copy note.txt");
+    mark=vm.send(std::string(1,'\x18'));vm.wait("FILES: cut "+folder+"/copy note.txt\n",mark);
+    select_native_file(vm,folder+"/archive");
+    mark=vm.send("\n");vm.wait("FILES: folder "+folder+"/archive\n",mark);
+    mark=vm.send(std::string(1,'\x16')+"\n");vm.wait("FILES: moved "+folder+"/archive/copy note.txt",mark);
+    vm.screenshot(build/(arch+"-workspace-files.ppm"));
+    vm.page_key("f5",4);
+    vm.command("cat \""+folder+"/renamed note.txt\"","OUT: original-data-edited");
+    vm.command("cat \""+folder+"/archive/copy note.txt\"","OUT: original-data-edited");
+    vm.command("stat \""+folder+"/source note.txt\"","OUT: not found");
+    vm.command("stat \""+folder+"/copy note.txt\"","OUT: not found");
+    // A saved editor must not recreate a path that was moved from the shell.
+    vm.send("mv \""+folder+"/renamed note.txt\" \""+folder+"/external note.txt\"\n");
+    vm.command("cat \""+folder+"/external note.txt\"","OUT: original-data-edited");
+    vm.page_key("f3",2);mark=vm.send(std::string(1,'\x13'));
+    vm.wait("DESKTOP: The original file moved or changed. Save this document under a new name.",mark);
+    vm.send("recovered note.txt\n");
+    vm.wait("EDITOR: saved "+folder+"/archive/recovered note.txt",mark);
+    vm.page_key("f5",4);
+    vm.command("stat \""+folder+"/renamed note.txt\"","OUT: not found");
+    vm.command("cat \""+folder+"/archive/recovered note.txt\"","OUT: original-data-edited");
+    vm.send("mkdir "+folder+"/pages\n");
+    for(unsigned i=0;i<65;i++)
+        vm.command("write "+folder+"/pages/f"+std::to_string(i)+" PAGE-"+std::to_string(i),"OUT: written and flushed");
+    vm.page_key("f2",1);mark=vm.send("\b");vm.wait("FILES: folder "+folder+"\n",mark);
+    select_native_file(vm,folder+"/pages");mark=vm.send("\n");vm.wait("FILES: folder "+folder+"/pages\n",mark);
+    mark=vm.send("]");vm.wait("FILES: page 2\n",mark);
+    mark=vm.output.size();vm.key("down");vm.wait("FILES: selected ",mark);
+    const auto name_start=vm.output.find("FILES: selected ",mark)+16;
+    vm.wait("\n",name_start,15);
+    const auto name_end=vm.output.find('\n',name_start);
+    require(name_end!=std::string::npos,"Selected file diagnostic must be complete");
+    const auto last_path=vm.output.substr(name_start,name_end-name_start);
+    require(last_path.rfind(folder+"/pages/f",0)==0,"Second page must select the real 65th entry");
+    const auto suffix=last_path.substr((folder+"/pages/f").size());
+    require(!suffix.empty()&&std::all_of(suffix.begin(),suffix.end(),[](char c){return c>='0'&&c<='9';}),
+            "Second-page filename must identify its exact content");
+    vm.screenshot(build/(arch+"-workspace-page2.ppm"));
+    mark=vm.send("\n");vm.wait("EDITOR: opened "+last_path,mark);
+    vm.page_key("f5",4);vm.command("cat "+last_path,"OUT: PAGE-"+suffix+"\n");
+    std::cout<<"NATIVE WORKSPACE PASS "<<arch<<": GUI rename/copy/move, editor identity, quoted paths and second-page access"<<std::endl;
+}
 int main(int argc, char **argv) {
     try {
         require(argc == 3, "usage: desktop-vm BUILD/DESKTOP amd64|arm64");
@@ -403,13 +510,18 @@ int main(int argc, char **argv) {
         std::ofstream(work / "disk.img").close();
         fs::resize_file(work / "disk.img", std::getenv("MNOS_TEST_LINUX_GUEST") ? (16ULL << 30) : (256ULL << 20));
         {
-            VM vm(build, work, arch, 0);
+            VM vm(build, work, arch, 0, {}, {}, std::getenv("MNOS_TEST_USB_INSTALL") != nullptr);
             vm.wait("INSTALLER READY");
             vm.screenshot(build / (arch + "-installer.ppm"));
+            vm.wait("INSTALLER READY", vm.send("r"));
             auto m = vm.send("\r");
             vm.wait("INSTALL CONFIRM", m);
-            m = vm.send("no\r\033");
+            vm.wait("INSTALL REFUSED", vm.send("no\r"), 15);
+            vm.wait("INSTALL REFUSED", vm.send("\b\bERASEX\r"), 15);
+            m = vm.send("\033");
             vm.wait("INSTALL CANCELLED", m);
+            require(vm.output.find("INSTALL BOOT:") == std::string::npos,
+                    "cancelled operation reached firmware registration");
             std::ifstream empty(work / "disk.img", std::ios::binary);
             char block[65536];
             while (empty.read(block, sizeof block) || empty.gcount()) {
@@ -418,8 +530,13 @@ int main(int argc, char **argv) {
             }
             m = vm.send("\r");
             vm.wait("INSTALL CONFIRM", m);
-            vm.send("ERASE\r");
-            vm.wait("INSTALL PASS");
+            m = vm.send("ERASE\r");
+            vm.wait("INSTALL PASS", m);
+            // Only the AMD64 fixture uses persistent variable storage here.
+            // tests/secure_boot.cpp also covers persistent AAVMF variables.
+            if (arch == "amd64")
+                require(vm.output.find("INSTALL BOOT: mnOS first, verified.", m)
+                        != std::string::npos, "UEFI boot option not verified");
             vm.screenshot(build / (arch + "-installed.ppm"));
         }
         {
@@ -453,6 +570,10 @@ int main(int argc, char **argv) {
             int screen_width = 0, screen_height = 0;
             screen >> magic >> screen_width >> screen_height;
             require(magic == "P6" && screen_width >= 800 && screen_height >= 600, "screen size");
+            if (arch == "arm64") {
+                vm.arm_pointer_burst(screen_height);
+                std::cout << "ARM POINTER PASS arm64: burst movement and launcher click" << std::endl;
+            }
             int text_left = (screen_width > 1100 ? (screen_width - 900) / 2 : 144) + 24 + 32;
             for (unsigned i = 0; i < 20; i++) vm.mouse_move(-100, -100);
             vm.mouse_move(text_left + 1, 225);
@@ -497,8 +618,29 @@ int main(int argc, char **argv) {
             vm.command("kernel wallpaper 9", "Unknown instruction or invalid object");
             vm.command("kernel snapshot save /disk/invalid", "Volume must be /ram or /disk");
             m=vm.send("ker\tsec\t\n");
+            vm.wait("OUT: Stack protector: randomized, read-only",m);
+            vm.wait("OUT: Secure Boot: unverified boot path",m);
             vm.wait("Session privilege: ordinary user",m);
+            // A real keyboard starts both lines. Finishing them on the UART
+            // must not cause either the input or the MNFS result to be mirrored.
+            m=vm.output.size();
+            vm.key("w");
+            vm.send("rite /ram/home/demo/local local-only-sample\n");
+            // PS/2 or VirtIO input and the UART have independent queues. Wait
+            // for a public command to finish before starting the next line,
+            // otherwise its first keystroke can land before the previous LF.
+            vm.command("whoami","CONSOLE: whoami\n");
+            vm.key("c");
+            vm.send("at /ram/home/demo/local\n");
+            vm.command("whoami","CONSOLE: whoami\n");
+            require(vm.output.find("local-only-sample",m)==std::string::npos &&
+                    vm.output.find("/ram/home/demo/local",m)==std::string::npos,
+                    "Local keyboard input or synchronous file output reached serial");
+            vm.command("cat /ram/home/demo/local","OUT: local-only-sample\n");
+            vm.command("clear","CONSOLE: clear");
+            std::cout<<"NATIVE CONSOLE PRIVACY PASS "<<arch<<std::endl;
             vm.command("kernel tools", "No native network stack, APT");
+            native_workspace(vm,build,arch);
             if(arch=="amd64" && std::getenv("MNOS_TEST_SLOW_ATA")) {
                 // Delayed completions must not become false disk failures.
                 // Throttle only writes so boot and metadata reads stay fast.
@@ -508,7 +650,29 @@ int main(int argc, char **argv) {
                 vm.command("cat /disk/home/demo/ata-latency.txt", "OUT: delayed-completion");
                 std::cout<<"ATA DELAYED COMPLETION PASS "<<arch<<std::endl;
             }
-            if(std::getenv("MNOS_TEST_LINUX_GUEST")) {
+            if (!std::getenv("MNOS_TEST_LINUX_GUEST")) {
+                const auto start = vm.output.size();
+                const std::string missing = "Linux apps are not included in this image.";
+                vm.command("system guest", missing);
+                vm.command("tools linux", missing);
+                vm.command("linux open applications", missing);
+                vm.command("linux convert ./example.deb", missing);
+                vm.click_at(60,18);
+                vm.wait("DESKTOP: launcher opened by pointer", start);
+                vm.send("linux\n");
+                vm.screenshot(build / (arch + "-native-only-search.ppm"));
+                vm.send("\033");
+                vm.page_key("f7",6);
+                vm.key("l");
+                vm.screenshot(build / (arch + "-native-only-settings.ppm"));
+                vm.page_key("f5",4);
+                vm.command("linux status", missing);
+                require(vm.output.find("LINUX SIMULATION: confirmation requested", start) == std::string::npos &&
+                        vm.output.find("LINUX GUEST: start", start) == std::string::npos &&
+                        vm.output.find("UI: page 7", start) == std::string::npos,
+                        "guest-free ISO offered an unavailable action");
+                std::cout << "NATIVE ONLY PASS " << arch << ": status, app search, settings and DEB request" << std::endl;
+            } else {
                 vm.command("linux status","Stopped / guest RAM cleared");
                 require(vm.output.find("LINUX GUEST: start")==std::string::npos,"guest started without consent");
                 vm.click_at(60,18);
@@ -620,13 +784,19 @@ int main(int argc, char **argv) {
                 std::cout<<"Firefox window elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 vm.command("linux resume","UI: page 7");
                 auto browser_frame=build/(arch+"-linux-guest-firefox.ppm");
+                auto first_frame=build/(arch+"-linux-guest-firefox-first.ppm");
+                mnos_test::BrowserFrame canvas(sx,sy,dw,dh);
                 auto render_deadline=Clock::now()+3600s;
                 for(;;) {
                     vm.screenshot(browser_frame);
-                    if(browser_rendered(browser_frame,sx,sy,dw,dh))break;
+                    std::ifstream image(browser_frame,std::ios::binary);
+                    if(canvas.ready(image))break;
+                    if(canvas.has_candidate())
+                        fs::copy_file(browser_frame,first_frame,fs::copy_options::overwrite_existing);
                     require(Clock::now()<render_deadline,"Firefox did not render the offline JavaScript canvas");
                     vm.poll_serial();std::this_thread::sleep_for(3s);
                 }
+                std::cout<<"FIREFOX CANVAS PASS "<<arch<<": two consecutive complete frames"<<std::endl;
                 std::cout<<"Firefox startup and rendering elapsed seconds "<<std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-browser_started).count()<<std::endl;
                 std::cout<<"LINUX APPLICATIONS PASS "<<arch<<": real GTK application center, installed desktop entry, Mousepad and Firefox JavaScript canvas\n";
                 vm.page_key("f5",4);
@@ -764,6 +934,13 @@ int main(int argc, char **argv) {
             vm.wait("Note: Hello from the original mnOS desktop.");
             vm.command("cat /disk/home/demo/untitled.txt", "A first save must retain the untitled document.");
             vm.command("write /disk/root/denied.txt blocked", "Permission denied");
+            vm.command("cat \"/disk/home/demo/workspace/external note.txt\"", "OUT: original-data-edited");
+            vm.command("cat \"/disk/home/demo/workspace/archive/copy note.txt\"", "OUT: original-data-edited");
+            vm.command("cat \"/disk/home/demo/workspace/archive/recovered note.txt\"", "OUT: original-data-edited");
+            vm.command("stat \"/disk/home/demo/workspace/source note.txt\"", "OUT: not found");
+            vm.command("stat \"/disk/home/demo/workspace/renamed note.txt\"", "OUT: not found");
+            vm.command("cat /disk/home/demo/workspace/pages/f64", "OUT: PAGE-64");
+            std::cout<<"NATIVE WORKSPACE PERSISTENCE PASS "<<arch<<std::endl;
             if(arch=="amd64" && std::getenv("MNOS_TEST_SLOW_ATA"))
                 vm.command("cat /disk/home/demo/ata-latency.txt", "OUT: delayed-completion");
             if(std::getenv("MNOS_TEST_LINUX_GUEST")) {

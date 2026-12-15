@@ -18,15 +18,21 @@ static uint8_t wrapping_key[32], factor_secret[32];
 static char setup_secret[53], recovery_codes[FACTOR_RECOVERY][33];
 static char setup_uri[224];
 static unsigned recovery_page;
-static uint64_t challenge_until;
+static uint64_t challenge_until, confirm_until;
+static const char name_in_use[] = "此用户名已被系统占用，请填写一个其他的";
 static enum state state = BROKEN;
 static enum action action;
 static uint32_t session = NO_USER, previous = NO_USER;
 static unsigned target, failures;
 static bool known;
 static uint64_t now, retry_after, root_until;
-static char input[129], first[129], masked[129];
-static unsigned used;
+/* Keep only the editable end of a long password. Earlier 128-byte chunks
+ * have been absorbed into the RFC 2104 key hash and cannot be recovered. */
+static char input[257], masked[33];
+static struct sha256 prefix;
+static uint8_t first[32];
+static unsigned used, prefix_types;
+static bool restart_field;
 static const char *status = "Initializing accounts...";
 static void clear_factor(void) {
     auth_wipe(&wrapping,sizeof wrapping);auth_wipe(wrapping_key,sizeof wrapping_key);
@@ -47,8 +53,45 @@ bool auth_decode_database(const void *data,size_t size,struct auth_database *out
 }
 static bool equal(const char *a,const char *b) { size_t n=strlen(a);return n==strlen(b)&&!memcmp(a,b,n); }
 static bool same_hash(const uint8_t *a,const uint8_t *b) { uint8_t d=0;for(unsigned i=0;i<32;++i)d|=a[i]^b[i];return d==0; }
-static void clear_input(void) { auth_wipe(input,sizeof input);auth_wipe(masked,sizeof masked);used=0; }
-static void next(enum state s,const char *message) { clear_input();state=s;status=message; }
+static void clear_input(void) {
+    auth_wipe(input,sizeof input);
+    auth_wipe(masked,sizeof masked);
+    auth_wipe(&prefix,sizeof prefix);
+    used=prefix_types=0;
+    restart_field=false;
+}
+static unsigned character_types(const char *s, unsigned n) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < n; ++i)
+        mask |= s[i]>='a' && s[i]<='z' ? 1u : s[i]>='A' && s[i]<='Z' ? 2u :
+                s[i]>='0' && s[i]<='9' ? 4u : 8u;
+    return mask;
+}
+static void reject_field(const char *message) {
+    clear_input();
+    restart_field=true;
+    status=message;
+}
+static void append_key(char c) {
+    if (used == sizeof input - 1) {
+        if (state != PASSWORD && state != NEW_PASSWORD && state != CONFIRM) {
+            reject_field("Field too long. Press Enter to start this field again.");
+            return;
+        }
+        prefix_types |= character_types(input,128);
+        password_absorb(&prefix,input);
+        password_absorb(&prefix,input+64);
+        memcpy(input,input+128,128);
+        auth_wipe(input+128,sizeof input-128);
+        used=128;
+    }
+    input[used++]=c;
+    input[used]=0;
+}
+static void next(enum state s,const char *message) {
+    clear_input();state=s;status=message;
+    confirm_until = s==CONFIRM ? now+180 : 0;
+}
 static bool username(const char *s) {
     size_t n=0;while(n<32&&s[n])++n;
     if(!n||n==32||s[0]<'a'||s[0]>'z')return false;
@@ -71,6 +114,12 @@ void auth_lock(void) {
     auth_wipe(&kdf,sizeof kdf);auth_wipe(&pending,sizeof pending);auth_wipe(first,sizeof first);
     next(LOGIN_NAME,"Sign in to mnOS.");
 }
+static void first_boot(void) {
+    auth_wipe(&pending,sizeof pending);
+    pending.magic=AUTH_MAGIC;pending.version=2;pending.rounds=AUTH_ROUNDS;pending.count=2;
+    memcpy(pending.users[0].name,"root",5);pending.users[1].uid=1000;
+    next(SETUP_NAME,io.persistent?"First boot: create your user and root passwords.":"No MNFS disk: accounts last for this boot only.");
+}
 void auth_init(const struct auth_io *callbacks) {
     clear_factor();
     io=*callbacks;session=previous=NO_USER;failures=0;now=retry_after=root_until=0;
@@ -78,9 +127,7 @@ void auth_init(const struct auth_io *callbacks) {
     int result=io.load(&db);
     if(result==0&&valid_database()) { auth_lock();return; }
     if(result!=1) { next(BROKEN,"Account store unavailable or damaged. Access remains locked.");return; }
-    memset(&pending,0,sizeof pending);pending.magic=AUTH_MAGIC;pending.version=2;pending.rounds=AUTH_ROUNDS;pending.count=2;
-    memcpy(pending.users[0].name,"root",5);pending.users[1].uid=1000;
-    next(SETUP_NAME,io.persistent?"First boot: create your user and root passwords.":"No MNFS disk: accounts last for this boot only.");
+    first_boot();
 }
 bool auth_logged_in(void) { return session!=NO_USER; }
 bool auth_admin(void) { return auth_logged_in()&&db.users[session].uid==0; }
@@ -113,7 +160,8 @@ const char *auth_prompt(void) {
 }
 const char *auth_input(void) {
     if(state==SETUP_NAME||state==SETUP_FACTOR||state==LOGIN_NAME)return input;
-    memset(masked,'*',used);masked[used]=0;return masked;
+    size_t shown = prefix.bytes || used >= sizeof masked ? sizeof masked - 1 : used;
+    memset(masked,'*',shown);masked[shown]=0;return masked;
 }
 static void signed_in(unsigned index) {
     clear_factor();
@@ -126,9 +174,11 @@ static void failed(void) {
     auth_wipe(&kdf,sizeof kdf);auth_wipe(first,sizeof first);
     next(auth_logged_in()?READY:LOGIN_NAME,"Authentication failed. Wait before retrying.");
 }
-static void start_hash(bool verify) {
+static void start_hash(bool verify, const uint8_t key[64]) {
     struct auth_user *user=verify?&db.users[target]:&pending.users[target];
     if(!verify&&!io.random(user->salt,sizeof user->salt)) {
+        clear_factor();
+        auth_wipe(&pending,sizeof pending);
         auth_wipe(first,sizeof first);
         next(auth_logged_in()?READY:BROKEN,"No secure RNG. Check firmware TPM/RNG, CPU RNG or virtual RNG; then reboot.");return;
     }
@@ -136,9 +186,9 @@ static void start_hash(bool verify) {
     if(needed) {
         struct factor_record *factor=verify&&action!=MFA_ENROLL?&db.users[target].factor:&pending.users[target].factor;
         if(action==MFA_ENROLL&&!io.random(factor->salt,16)) {failed();status="Secure randomness unavailable; operation cancelled.";return;}
-        password_begin(&wrapping,verify?input:first,factor->salt,AUTH_ROUNDS);wrap_active=true;
+        password_begin_key(&wrapping,key,factor->salt,AUTH_ROUNDS);wrap_active=true;
     }
-    password_begin(&kdf,verify?input:first,user->salt,AUTH_ROUNDS);
+    password_begin_key(&kdf,key,user->salt,AUTH_ROUNDS);
     auth_wipe(first,sizeof first);next(HASHING,"Password hashing: PBKDF2-HMAC-SHA256, 600000 iterations.");
 }
 static bool save_factor(void) {
@@ -146,7 +196,12 @@ static bool save_factor(void) {
     db=pending;auth_wipe(&pending,sizeof pending);return true;
 }
 static void verified(void) {
-    if(action==VERIFY_CHANGE) {pending=db;action=CHANGE;next(NEW_PASSWORD,"Choose a new account password.");return;}
+    if(action==VERIFY_CHANGE) {
+        /* Bound the lifetime of password-change authorization, including the
+         * decrypted factor which has to be rewrapped with the new password. */
+        pending=db;action=CHANGE;challenge_until=now+180;
+        next(NEW_PASSWORD,"Choose a new account password.");return;
+    }
     if(action==MFA_DISABLE) {
         pending=db;auth_wipe(&pending.users[target].factor,sizeof pending.users[target].factor);
         if(!save_factor())return;clear_factor();next(READY,"Two-factor authentication disabled.");return;
@@ -160,7 +215,7 @@ static void start_factor(void) {
     if(action==MFA_ENROLL) {
         if(!io.random(factor_secret,32)) {failed();return;}
         for(unsigned i=0;i<FACTOR_RECOVERY;++i) {
-            uint8_t bytes[16];if(!io.random(bytes,sizeof bytes)) {failed();return;}
+            uint8_t bytes[16];if(!io.random(bytes,sizeof bytes)) {auth_wipe(bytes,sizeof bytes);failed();return;}
             for(unsigned j=0;j<16;++j) {recovery_codes[i][j*2]="0123456789abcdef"[bytes[j]>>4];recovery_codes[i][j*2+1]="0123456789abcdef"[bytes[j]&15];}
             recovery_codes[i][32]=0;auth_wipe(bytes,sizeof bytes);
             factor_recovery_hash(recovery_codes[i],pending.users[target].factor.salt,pending.users[target].factor.recovery[i]);
@@ -195,10 +250,23 @@ static void check_factor(void) {
     }
     verified();
 }
+bool auth_expire(uint64_t seconds) {
+    if (seconds > now) now = seconds;
+    if (auth_admin() && now >= root_until) {
+        auth_lock(); status="Root session expired. Sign in again."; return true;
+    }
+    if (challenge_until && now >= challenge_until) {
+        failed(); status="Authentication setup expired. Start again."; return true;
+    }
+    if (confirm_until && now >= confirm_until) {
+        auth_wipe(first, sizeof first);
+        next(NEW_PASSWORD,"Confirmation expired. Enter a new password again.");
+        return true;
+    }
+    return false;
+}
 void auth_tick(uint64_t seconds) {
-    now=seconds;
-    if(auth_admin()&&now>=root_until) { auth_lock();status="Root session expired. Sign in again.";return; }
-    if((state==FACTOR||state==RECOVERY)&&now>=challenge_until) {failed();status="Authentication setup expired. Start again.";return;}
+    if (auth_expire(seconds)) return;
     if(state!=HASHING)return;
     bool done=password_step(&kdf,1024),wrapped=!wrap_active||password_step(&wrapping,1024);
     if(!done||!wrapped)return;
@@ -222,7 +290,7 @@ void auth_tick(uint64_t seconds) {
     db=pending;auth_wipe(&pending,sizeof pending);
     if(action==ENROLL_ROOT) {
         signed_in(1);status="Accounts created. Signed in as the ordinary user.";
-        if(io.persistent&&auth_factors_available())next(SETUP_FACTOR,status);
+        if(io.persistent&&io.enrollment_screen&&auth_factors_available())next(SETUP_FACTOR,status);
     }
     else next(READY,"Account password saved.");
 }
@@ -230,14 +298,31 @@ void auth_key(char c) {
     if(state==READY||state==BROKEN)return;
     if(c==27) {
         clear_factor();
-        if(db.count) { auth_wipe(&kdf,sizeof kdf);auth_wipe(&pending,sizeof pending);auth_wipe(first,sizeof first);
-            next(auth_logged_in()?READY:LOGIN_NAME,"Authentication cancelled."); }
+        auth_wipe(&kdf,sizeof kdf);auth_wipe(first,sizeof first);
+        if(!db.count) first_boot();
+        else {
+            auth_wipe(&pending,sizeof pending);
+            next(auth_logged_in()?READY:LOGIN_NAME,"Authentication cancelled.");
+        }
         return;
     }
     if(state==HASHING)return;
     if(state==RECOVERY) {if(c=='\n'||c=='\r') {if(++recovery_page==FACTOR_RECOVERY) {clear_factor();next(READY,"Recovery codes acknowledged; password + 2FA required on next login.");}}return;}
-    if(c=='\b'||c==127) { if(used)input[--used]=0;return; }
-    if(c!='\n'&&c!='\r') { if(c>=32&&c<127&&used<128) {input[used++]=c;input[used]=0;}return; }
+    if (restart_field) {
+        if (c=='\n'||c=='\r') {clear_input();status="Re-enter the current field.";}
+        return;
+    }
+    if(c=='\b'||c==127) {
+        if(used)input[--used]=0;
+        else if(prefix.bytes)reject_field("Older characters erased. Press Enter to retype this field.");
+        return;
+    }
+    if(c!='\n'&&c!='\r') {
+        if(c>=32&&c<127)append_key(c);
+        else if ((unsigned char)c>=128 || c=='\t')
+            reject_field("Use printable ASCII. Press Enter to start this field again.");
+        return;
+    }
     if(now<retry_after) { clear_input();status="Too many attempts. Wait before retrying.";return; }
     if(state==FACTOR) {check_factor();return;}
     if(state==SETUP_FACTOR) {
@@ -249,21 +334,37 @@ void auth_key(char c) {
         next(SETUP_FACTOR,"Choose Y to bind an authenticator or N to do this later.");return;
     }
     if(state==SETUP_NAME) {
-        if(!username(input)||equal(input,"root")) {next(SETUP_NAME,"Choose a valid ordinary username, not root.");return;}
+        if(equal(input,"root")) {next(SETUP_NAME,name_in_use);return;}
+        if(!username(input)) {next(SETUP_NAME,"Choose a valid ordinary username.");return;}
         memcpy(pending.users[1].name,input,used+1);target=1;action=ENROLL_USER;
-        next(NEW_PASSWORD,"Use 12-128 characters and at least two character types.");
+        next(NEW_PASSWORD,"Use at least 12 characters and two character types.");
     } else if(state==LOGIN_NAME) {
         int index=username(input)?find(input):-1;known=index>=0;target=known?(unsigned)index:0;action=LOGIN;
         next(PASSWORD,"Enter your account password.");
-    } else if(state==PASSWORD)start_hash(true);
-    else if(state==NEW_PASSWORD) {
-        unsigned types=0;
-        for(unsigned i=0;i<used;++i)types|=input[i]>='a'&&input[i]<='z'?1u:input[i]>='A'&&input[i]<='Z'?2u:input[i]>='0'&&input[i]<='9'?4u:8u;
-        if(used<12||!(types&(types-1))) {next(NEW_PASSWORD,"Use 12-128 characters and at least two character types.");return;}
-        memcpy(first,input,used+1);next(CONFIRM,"Repeat the new password.");
-    } else if(state==CONFIRM) {
-        if(!equal(input,first)) {auth_wipe(first,sizeof first);next(NEW_PASSWORD,"Passwords did not match.");return;}
-        start_hash(false);
+    } else if(state==PASSWORD || state==NEW_PASSWORD || state==CONFIRM) {
+        if (state==NEW_PASSWORD) {
+            unsigned types=prefix_types|character_types(input,used);
+            if((!prefix.bytes && used<12)||!(types&(types-1))) {
+                next(NEW_PASSWORD,"Use at least 12 characters and two character types.");return;
+            }
+        }
+        uint8_t key[64];
+        password_key(&prefix,input,used,key);
+        if (state==PASSWORD) start_hash(true,key);
+        else if (state==NEW_PASSWORD) {
+            /* Keep a confirmation digest instead of the original plaintext. */
+            sha256_digest(key,sizeof key,first);
+            next(CONFIRM,"Repeat the new password.");
+        } else {
+            uint8_t confirmation[32];
+            sha256_digest(key,sizeof key,confirmation);
+            bool matches=same_hash(confirmation,first);
+            auth_wipe(confirmation,sizeof confirmation);
+            auth_wipe(first,sizeof first);
+            if (matches) start_hash(false,key);
+            else next(NEW_PASSWORD,"Passwords did not match.");
+        }
+        auth_wipe(key,sizeof key);
     }
 }
 bool auth_command(const char *command,void (*print)(const char *)) {
@@ -283,6 +384,7 @@ bool auth_command(const char *command,void (*print)(const char *)) {
         if(now<retry_after) {print("Wait before retrying authentication.");return true;}
         if(!io.persistent) {print("2FA requires persistent account storage.");return true;}
         bool enable=equal(command,"2fa enable");
+        if(enable&&!io.enrollment_screen) {print("Bind an authenticator on a graphical console. Setup keys are never sent to serial.");return true;}
         if(enable==auth_factor_enabled()) {print(enable?"2FA is already enabled.":"2FA is already disabled.");return true;}
         target=session;known=true;pending=db;action=enable?MFA_ENROLL:MFA_DISABLE;
         next(PASSWORD,"Verify your account password to change two-factor settings.");return true;
@@ -295,7 +397,8 @@ bool auth_command(const char *command,void (*print)(const char *)) {
     int index=find(name);
     if(add) {
         if(!auth_admin()) {print("Permission denied: root is required to add accounts.");return true;}
-        if(index>=0||db.count==AUTH_USERS) {print("Account exists or the 16-account limit was reached.");return true;}
+        if(index>=0) {print(name_in_use);return true;}
+        if(db.count==AUTH_USERS) {print("The 16-account limit was reached.");return true;}
         pending=db;target=pending.count++;memset(&pending.users[target],0,sizeof pending.users[target]);
         pending.users[target].uid=999+target;memcpy(pending.users[target].name,name,strlen(name)+1);action=ADD_USER;
     } else {

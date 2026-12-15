@@ -1,0 +1,81 @@
+name: Native UEFI signing and disk boot
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'native/installer/**'
+      - 'native/arch/**/efi.c'
+      - 'native/arch/arm64/Makefile'
+      - 'native/src/disk_layout.c'
+      - 'native/include/boot_layout.h'
+      - 'native/include/disk_layout.h'
+      - 'native/tests/desktop_vm.cpp'
+      - 'native/tests/keyboard_boot.hpp'
+      - 'native/src/core.c'
+      - 'native/src/interrupts.c'
+      - 'native/arch/arm64/core.c'
+      - 'native/tests/secure_*'
+      - 'native/Builder.Dockerfile'
+      - '.github/workflows/native-verified-boot.yml'
+permissions:
+  contents: read
+jobs:
+  firmware:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # Both targets are cross-built with the same pinned x86 toolchain.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Add offline test tools to the native builder
+        run: |
+          docker build -t mnos-native-builder -f native/Builder.Dockerfile .
+          docker build -t mnos-verified-boot - <<'EOF'
+          FROM mnos-native-builder
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              sbsigntool openssl python3-virt-firmware && rm -rf /var/lib/apt/lists/*
+          EOF
+      - name: Verify native installer and on-disk EFI with disposable certificates
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # Keep the private umask for test keys and let the runner read its own evidence.
+          docker run --rm --init --network none --shm-size=64m \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            -v "$PWD/native:/native" -w /native mnos-verified-boot \
+            bash tests/secure_boot.sh "$ARCH" 2>&1 | tee verified.log
+          installs=(install usb-install keyboard)
+          if [[ $ARCH == arm64 ]]; then installs+=(keyboard-usb); fi
+          checks=("${installs[@]}" keyboard-live write-failed)
+          for mode in "${checks[@]}" installer-rejected system-rejected installer-off system-off; do
+            grep -Fxq "NATIVE VERIFIED BOOT PASS $ARCH $mode" verified.log
+          done
+          grep -Fxq "NATIVE KEYBOARD PASS $ARCH no serial, keyboard and account input" verified.log
+          grep -Fxq "NATIVE KEYBOARD PASS $ARCH no serial, try without installing and blank disk untouched" verified.log
+          for mode in "${checks[@]}"; do
+            grep -q "^NATIVE BOOT POLICY PASS $ARCH $mode " verified.log
+          done
+          for mode in "${installs[@]}"; do
+            grep -q "^NATIVE VERIFIED PAYLOAD PASS $ARCH $mode " verified.log
+          done
+          for name in verified-desktop usb-installer usb-installer-zh usb-review-zh usb-desktop \
+              keyboard-review keyboard-installed keyboard-account keyboard-username keyboard-next; do
+            test "$(head -c2 "native/build/secure/$ARCH/$name.ppm")" = P6
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-verified-boot-${{ matrix.arch }}
+          path: |
+            verified.log
+            native/build/secure/${{ matrix.arch }}/verified-desktop.ppm
+            native/build/secure/${{ matrix.arch }}/usb-*.ppm
+            native/build/secure/${{ matrix.arch }}/keyboard-*.ppm
+          retention-days: 14
+          if-no-files-found: error

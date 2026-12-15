@@ -71,6 +71,7 @@ struct memory_descriptor {
 static uint8_t memory_map[1u << 20] __attribute__((aligned(4096)));
 static size_t map_bytes, map_stride;
 static struct csprng firmware_rng;
+bool mnos_efi_verified;
 static unsigned entropy_lock,entropy_source;
 static bool firmware_address(uint64_t address, size_t length) {
     if (!length || address > UINT64_MAX - length)
@@ -175,11 +176,15 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
         struct efi_time {uint16_t year;uint8_t month,day,hour,minute,second,pad;uint32_t nano;int16_t zone;uint8_t daylight,pad2;} t;
         struct runtime {struct header hdr;uint64_t (*get_time)(void *,void *);};
         struct runtime *rt=s->runtime;
-        if(!rt->get_time(&t,NULL)) {
+        if (rt->get_time && !rt->get_time(&t, NULL)) {
+            __asm__ volatile("isb" ::: "memory");
+            uint64_t counter = sys_read(cntpct_el0);
             uint64_t epoch;
             if(clock_calendar(t.year,t.month,t.day,t.hour,t.minute,t.second,&epoch)) {
                 if(t.zone>=-1440&&t.zone<=1440)epoch=(uint64_t)((int64_t)epoch-(int64_t)t.zone*60);
-                platform.firmware_epoch=epoch;
+                platform.firmware_clock = (struct arm_firmware_clock){
+                    epoch, counter, sys_read(cntfrq_el0)
+                };
             }
         }
     }
@@ -206,7 +211,7 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
     } else {
         if (!rsdp || !arm_acpi(rsdp, firmware_address))
             return message(s, (const uint16_t *)L"mnOS: unsupported ACPI platform (requires "
-                                                L"PL011/SBSA UART, GICv2/v3 and PSCI).\r\n");
+                                                L"GICv2/v3, system timer and PSCI).\r\n");
         for (size_t at = 0; at < map_bytes; at += map_stride) {
             struct memory_descriptor *d = (void *)(memory_map + at);
             if ((d->type >= 1 && d->type <= 7) || d->type == 9 || d->type == 10) {
@@ -235,7 +240,10 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
     uint64_t (*handle)(void *, const struct guid *, void **) = (void *)bs->fn[16];
     if (handle(image_handle, &loaded_guid, (void **)&loaded) || !loaded || !image_layout(loaded))
         return message(s, (const uint16_t *)L"mnOS: invalid loaded image.\r\n");
-    if (loaded->options && loaded->options_size >= 30) {
+    boot.secure_boot = mnos_efi_verified;
+    /* The platform FDT may also contain firmware-supplied boot arguments. */
+    if (boot.secure_boot) boot.selftest = false;
+    if (!boot.secure_boot && loaded->options && loaded->options_size >= 30) {
         for (size_t i = 0; i + 15 <= loaded->options_size / 2; ++i) {
             bool match = true;
             const char *arg = "mnos.selftest=1";
@@ -247,6 +255,8 @@ uint64_t efi_main(void *image_handle, struct system_table *s) {
         }
     }
     framebuffer(bs);
+    if (!platform.uart && !boot.fb.pixels)
+        return message(s, (const uint16_t *)L"mnOS: no usable UEFI display or PL011 serial console.\r\n");
     platform.uefi = true;
     s->out->print(
         s->out,

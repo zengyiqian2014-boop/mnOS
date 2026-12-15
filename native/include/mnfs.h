@@ -9,7 +9,8 @@
 #define MNFS_PATH 1024u
 #define MNFS_MAX_FILE INT64_MAX
 enum mnfs_error { MN_OK, MN_IO, MN_CORRUPT, MN_NOMEM, MN_NOSPC, MN_NOENT,
-                 MN_EXISTS, MN_NOTDIR, MN_ISDIR, MN_NOTEMPTY, MN_INVALID, MN_RO };
+                 MN_EXISTS, MN_NOTDIR, MN_ISDIR, MN_NOTEMPTY, MN_INVALID, MN_RO,
+                 MN_CROSSDEV, MN_BUSY };
 struct mnfs_io {
     void *context;
     uint64_t blocks;
@@ -41,6 +42,8 @@ int mnfs_write(struct mnfs *, const char *, uint64_t, const void *, size_t);
 int mnfs_truncate(struct mnfs *, const char *, uint64_t);
 int mnfs_remove(struct mnfs *, const char *);
 int mnfs_rename(struct mnfs *, const char *, const char *);
+/* Atomic regular-file copy; destination must not exist. Sparse holes stay holes. */
+int mnfs_copy(struct mnfs *, const char *, const char *);
 int mnfs_snapshot(struct mnfs *, unsigned); /* 0 save, 1 restore, 2 drop. */
 int mnfs_collect(struct mnfs *);
 const char *mnfs_error(int);

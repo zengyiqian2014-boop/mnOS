@@ -2,6 +2,7 @@
 #ifndef MNOS_ARM_PLATFORM_H
 #define MNOS_ARM_PLATFORM_H
 #include "kernel.h"
+#include "firmware_clock.h"
 #define ARM_RANGES 128
 #define ARM_VIRTIO 64
 struct arm_range {
@@ -13,7 +14,7 @@ struct arm_platform {
     struct arm_range ram[ARM_RANGES], reserved[ARM_RANGES];
     unsigned ram_count, reserved_count;
     uintptr_t uart, gicd, gicc, gicr, rtc;
-    uint64_t firmware_epoch;
+    struct arm_firmware_clock firmware_clock;
     uint64_t gicr_size;
     unsigned gic_version, timer_irq;
     bool psci_hvc, uefi;

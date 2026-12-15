@@ -6,13 +6,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "entropy.h"
 struct mnos_efi_guid {uint32_t a;uint16_t b,c;uint8_t d[8];};
 typedef uint64_t (*mnos_efi_locate)(const void *,void *,void **);
 struct mnos_efi_rng {void *info;uint64_t (*get)(void *,const void *,size_t,uint8_t *);};
 struct mnos_efi_tcg {void *other[3];uint64_t (*submit)(void *,uint32_t,uint8_t *,uint32_t,uint8_t *);};
 static inline void efi_entropy_wipe(void *p,size_t n){volatile uint8_t *v=p;while(n--)*v++=0;}
 static inline uint32_t efi_entropy_be(const uint8_t *p,unsigned n){uint32_t v=0;while(n--)v=v*256+*p++;return v;}
-static inline int efi_entropy_nonzero(const uint8_t seed[32]){unsigned v=0;for(unsigned i=0;i<32;i++)v|=seed[i];return v!=0;}
 static inline int efi_entropy_tpm(struct mnos_efi_tcg *t,unsigned version,uint8_t seed[32]) {
     size_t done=0;unsigned attempts=0;
     while(done<32&&attempts++<32) {
@@ -29,7 +29,7 @@ static inline int efi_entropy_tpm(struct mnos_efi_tcg *t,unsigned version,uint8_
         efi_entropy_wipe(response,sizeof response);
         if(!valid)break;
     }
-    if(done==32&&efi_entropy_nonzero(seed))return 1;
+    if(done==32&&entropy_sample_valid(seed,32))return 1;
     efi_entropy_wipe(seed,32);return 0;
 }
 /* Return the successful source: 1 = EFI RNG, 2 = TPM 2, 3 = TPM 1.2. */
@@ -40,7 +40,7 @@ static inline unsigned efi_entropy_seed(mnos_efi_locate locate,uint8_t seed[32])
     struct mnos_efi_rng *rng=NULL;struct mnos_efi_tcg *tcg=NULL;
     efi_entropy_wipe(seed,32);
     if(!locate(&rng_id,NULL,(void **)&rng)&&rng&&rng->get&&
-       !rng->get(rng,NULL,32,seed)&&efi_entropy_nonzero(seed))return 1;
+       !rng->get(rng,NULL,32,seed)&&entropy_sample_valid(seed,32))return 1;
     efi_entropy_wipe(seed,32);
     if(!locate(&tcg2_id,NULL,(void **)&tcg)&&tcg&&tcg->submit&&efi_entropy_tpm(tcg,2,seed))return 2;
     tcg=NULL;

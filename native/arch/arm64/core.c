@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "auth.h"
 #include "platform.h"
 #include "usb.h"
 bool arch_time(uint64_t *epoch) {
-    if(platform.rtc) {*epoch=*(volatile uint32_t *)platform.rtc;return *epoch>=1577836800ULL;}
-    if(platform.firmware_epoch) {*epoch=platform.firmware_epoch+ticks/PIT_HZ;return true;}
-    return false;
+    if (platform.rtc) {
+        *epoch = mmio_read(platform.rtc);
+        return *epoch >= 1577836800ULL;
+    }
+    __asm__ volatile("isb" ::: "memory");
+    return arm_firmware_time(&platform.firmware_clock, sys_read(cntpct_el0),
+                             sys_read(cntfrq_el0), epoch);
 }
 struct boot_info boot;
 struct arm_platform platform;
@@ -143,28 +146,14 @@ _Noreturn void arm_ap_main(struct cpu *c) {
     __builtin_unreachable();
 }
 void arm_input_poll(void) {
-    while (!(mmio_read(platform.uart + 0x18) & 16)) {
-        char c = mmio_read(platform.uart) & 255;
-        ui_key(c);
+    /* Match the AMD64 UART budget so serial traffic cannot monopolize a tick. */
+    for (unsigned n = 0; platform.uart && n < 64; ++n) {
+        if (mmio_read(platform.uart + 0x18) & 16) break;
+        uint32_t data = mmio_read(platform.uart);
+        if (!(data & 0x700)) /* Discard PL011 break, parity and framing errors. */
+            ui_serial_key((char)data);
     }
     arm_virtio_input();
-    if (!boot.fb.pixels) {
-        auth_tick(ticks / PIT_HZ);
-        static const char *prompt, *status;
-        if (prompt != auth_prompt() || status != auth_status()) {
-            prompt = auth_prompt();
-            status = auth_status();
-            log_write("AUTH: ");
-            log_write(status);
-            log_write("\nAUTH PROMPT: ");
-            log_write(prompt);
-            log_write("\n");
-        }
-        static bool signed_in;
-        if (auth_logged_in() && !signed_in)
-            files_session();
-        signed_in = auth_logged_in();
-    }
     ui_tick();
     if (boot.selftest && ticks > 30) {
         bool done = true;
@@ -201,15 +190,15 @@ bool graphics_mode(unsigned w, unsigned h) {
 const char *graphics_driver(void) {
     return boot.fb.pixels ? "UEFI GOP / ARM64 (fixed boot mode)" : "PL011 serial console";
 }
-void arm_main(void) {
+__attribute__((no_stack_protector)) void arm_main(void) {
     __asm__ volatile("msr daifset,#15");
     primary.self = &primary;
     primary.hardware_id = sys_read(mpidr_el1) & 0xff00ffffffULL;
     primary.online = 1;
     sys_write(tpidr_el1, (uintptr_t)&primary);
-    if (!platform.uart || !platform.gicd ||
+    if ((!platform.uart && !boot.fb.pixels) || !platform.gicd ||
         (platform.gic_version != 2 && platform.gic_version != 3))
-        panic("PL011 / GIC platform description required");
+        panic("console or framebuffer and GIC required");
     log_write("mnOS original ARM64 kernel / EL1\n");
     log_write(platform.uefi ? "UEFI ExitBootServices completed\n" : "Direct FDT boot\n");
     log_write(platform.fdt ? "ARM platform: FDT\n" : "ARM platform: ACPI\n");
@@ -218,6 +207,7 @@ void arm_main(void) {
     arm_irq_init();
     arm_irq_cpu();
     arm_virtio_init();
+    stack_guard_init();
     usb_init();
     files_init();
     ui_init();

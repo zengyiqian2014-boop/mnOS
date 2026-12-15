@@ -1,5 +1,33 @@
 # mnOS native kernel and desktop
 
+[Standalone native installation and security notes / 自研版安装和安全说明](SECURITY.md)
+
+[Signing both the native installer and the on-disk kernel / 自研版 Secure Boot](installer/SECURE-BOOT.md)
+
+Build the standalone installer with `GUEST=0 sh installer/build.sh` in the
+native builder. The host kernel on both targets comes from this directory.
+The standalone images contain the mnOS GUI and native applications. Linux
+software requires the separate guest-enabled build described below.
+
+Press `L` on the disk selection screen to switch the installer between English
+and Simplified Chinese for this session. Use `R` to rescan. Check the disk
+number, capacity and connection on both screens. **Typing `ERASE` and pressing
+Enter deletes every partition on that disk.** Escape cancels at the confirmation
+screen. The installer checks the same device path, media ID and sector count
+before writing. Keep the drive attached. Some devices cannot reliably report
+replacement media. The UEFI header displays the boot policy for this launch.
+
+After setup of the data volume, the installer reads the boot file back from
+the target disk and compares every byte. On a large image this can take about
+as long as writing it. The second half of the bar advances as data matches.
+Wait for the completion screen before removing the media.
+
+By default the installer places mnOS first in the firmware boot order after
+verifying the written disk. Press `U` during disk selection to leave the
+existing order alone. Other entries and the Secure Boot trust store are
+preserved. Remove the installer after success. If UEFI variables are
+read-only or temporary, select the installed disk in the firmware boot menu.
+
 Native 0.11 includes the original C RV64GC/Sv39 machine and a real Linux
 guest with APT, Firefox ESR and an X11 application center: build with `GUEST=1` after
 `guest/build.sh` and `bash guest/build-debian.sh`. This executes Linux
@@ -10,6 +38,11 @@ describe builds without the guest payload.
 
 [Current installation and application guide](https://github.com/zengyiqian2014-boop/mnOS/releases/download/v0.11-native-preview.1/EDITIONS.md)
 · [Historical desktop 0.4 installation guide](DESKTOP.md)
+
+Current development source adds file-manager rename, copy/cut/paste and pagination,
+editor path tracking, atomic sparse-file copying, and controlled Linux stop/restart.
+See the [native workspace guide](WORKSPACE.zh.md) for shortcuts, persistence and
+shutdown limits. These additions are newer than the published 0.11 installers.
 
 The 0.11 offline installers include 433 Debian binary packages and 32 categorized
 tool entries. AMD64 and ARM64 both passed installation, disk boot with the ISO
@@ -60,9 +93,15 @@ GPL-3.0-or-later; the font license is in `assets/FONT-LICENSE.txt`.
   permissions, password changes, root account creation and session locking.
 - Original multi-window desktop, searchable launcher, files, text editor, settings,
   graphical UEFI installer, English/Chinese console help, PS/2 keyboard/mouse,
-  COM1 serial, PCI enumeration and basic ACPI S5 power-off.
+  optional COM1 serial, PCI enumeration and basic ACPI S5 power-off.
 - QEMU/Bochs DISPI 2D mode switching, three wallpapers and MNFS-backed display
   preferences. Other firmware framebuffers retain their boot-time display mode.
+
+The graphical installer and account form work without a serial console on
+the tested QEMU machines. Use PS/2 on AMD64 and a modern VirtIO MMIO keyboard
+on [ARM64](arch/arm64/README.md). Press `B` on the disk selection page to try
+the system without installing. The running system can still mount existing
+MNFS volumes. Use a blank test disk if you want a temporary session.
 
 Memory validation covers allocator boundaries at 64 TiB and an actual QEMU boot
 with **33 TiB of sparse guest RAM**, including reads/writes above 32 TiB. This is
@@ -162,9 +201,18 @@ with modern MMIO enabled.
 `tests/firmware_vm.cpp` boots the release EFI image under OVMF with CPU RNG disabled
 and no VirtIO RNG, verifies enrollment through TPM 2.0, then verifies refusal
 without a TPM. TPM 1.2 has protocol tests, but has not been verified on real hardware.
-No timestamp, fixed seed or predictable fallback is used. Password input is masked,
-excluded from history/serial output and cleared from temporary buffers. Failed
-authentication imposes a delay; root sessions expire after five minutes.
+No timestamp or fixed seed is accepted for creating credentials. If entropy
+is unavailable the kernel reports the non-random early stack marker in
+`kernel security`. Creating a new password remains blocked. Password input is
+masked and kept out of command history and serial output. The full phrase
+contributes to the hash, including bytes after the editable suffix. Failed
+authentication imposes a delay. Root sessions expire after five minutes.
+
+With no supported framebuffer the kernel can present the same authenticated
+session on a trusted serial port. Treat serial access as physical console
+access, even with a display attached. The terminal suppresses local command
+echo and synchronous file output on the UART. System and application
+diagnostics may still be visible there. See [limitations](SECURITY.md).
 
 | Command or operation | Permission |
 | --- | --- |
@@ -206,6 +254,12 @@ The reference text is generated from the same registry:
 `kernel disk status` is read-only for ordinary users; lock/unlock require root.
 Malformed volume arguments are rejected before any operation. Power commands
 open a confirmation dialog. `tools` reports the actual executable environment.
+Run `linux status` to check the installed kernel. Full and Lite describe the
+native feature set. The Linux guest is a separate build option (`GUEST=1`).
+An image without the guest shows a notice in Settings, omits the launcher
+entry and declines guest requests without asking for consent or allocating a
+data disk. The kernel checks for all three embedded segments (Linux, device
+tree and root filesystem). This presence check does not authenticate the ISO.
 With the bundled guest image, `linux start` executes Linux shell programs in the
 original software interpreter. `linux open applications` opens its graphical
 application center; APT and the bundled Debian riscv64 Firefox run in that guest.
@@ -266,22 +320,27 @@ Host tests run ASan/UBSan against font layout, allocation, large files, B-tree
 splits, snapshots, ENOSPC rollback, damaged data/metadata, torn writes and reordered
 write caches. VM tests install to a fresh disk, boot without the ISO, exercise
 the editor and account boundaries, and verify saved files/settings after reboot.
+For a removable-media regression, run `MNOS_TEST_USB_INSTALL=1 bash tests/desktop_ci.sh`
+in the same build environment. Only a temporary USB mass-storage image receives
+a boot index. The signed-media tests exercise both optical and USB installation.
+Use `make installer-storage-test` to check discovery, media changes, all installer
+glyphs and the minimum 800×600 layout on a build host.
 The same gate runs process isolation, native file ABI and ARM console regressions.
 See [desktop validation and limits](DESKTOP.md). Historical Python diagnostics
-remain for old BIOS/Linux releases; the current native build, QA and publication
-path does not invoke Python, Java or Node.js.
+remain for old BIOS/Linux releases. The optional UEFI test uses the distribution
+utility `virt-fw-vars` to create disposable firmware variables on the test host.
 
 The standalone demo remains interactive after checks. Full dual-boot ISOs use
-`./live/build.sh qemu` or `./live/build.sh hardware`. Secure Boot must be off for
-the unsigned native kernel; the separate Linux entry retains Debian's signed
-boot chain. The source and font are included in `/usr/src/mnos-native` on both
+`./live/build.sh qemu` or `./live/build.sh hardware`. The unsigned native
+entry requires Secure Boot off. The offline signing procedure above applies
+only to standalone native media. The source and font are included in `/usr/src/mnos-native` on both
 full ISOs. Normal builds use the checked-in font atlas. After editing UI text:
 
 ```sh
 cd native
 cc -std=c11 -O2 tools/font.c $(pkg-config --cflags --libs freetype2) -o build/font-gen
 build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf src/ui.c > assets/font.c
-build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf src/ui.c installer > assets/installer-font.c
+build/font-gen /path/NotoSansCJK-Regular.ttc /path/DejaVuSansMono.ttf /path/DejaVuSans.ttf installer/main.c installer > assets/installer-font.c
 cc -std=c11 -O2 tools/icons.c -lm -o build/icon-gen
 build/icon-gen > assets/icons.c
 ```

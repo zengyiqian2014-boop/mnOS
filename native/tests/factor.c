@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "auth.h"
 #include "clock.h"
+#include "../arch/arm64/firmware_clock.h"
 #include <assert.h>
 #include <openssl/hmac.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ static int load(struct auth_database *out) {if(!exists)return 1;*out=saved;retur
 static int save(const struct auth_database *in) {if(save_fail)return -1;saved=*in;exists=true;return 0;}
 static bool random_bytes(uint8_t *p,size_t n) {if(random_fail)return false;while(n--)*p++=(uint8_t)++entropy;return true;}
 static bool wall(uint64_t *out) {*out=utc;return !clock_fail;}
-static const struct auth_io io={load,save,random_bytes,true,wall};
+static const struct auth_io io={load,save,random_bytes,true,wall,true};
 static void print(const char *s) {snprintf(output,sizeof output,"%s",s);}
 static void command(const char *s) {assert(auth_command(s,print));}
 static void input(const char *s) {while(*s)auth_key(*s++);auth_key('\n');}
@@ -37,6 +38,53 @@ static void code(const uint8_t key[32],char out[7]) {
     snprintf(out,7,"%06u",n%1000000);auth_wipe(mac,sizeof mac);
 }
 static void factor_input(const uint8_t key[32]) {char otp[7];code(key,otp);input(otp);}
+static void arm_firmware_tests(void) {
+    /* Independent OpenSSL codes advance with UTC while the scheduler could
+     * be receiving ticks late. Check both sides of a 30-second boundary. */
+    const uint64_t base = utc;
+    const uint64_t rates[] = {32768, 24000000, 62500000, 1000000000, 1953125};
+    uint8_t key[32] = {0};
+    char digits[7];
+    uint64_t actual, accepted;
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        uint64_t hz = rates[i], counter = (1ULL << 40) + hz - 1;
+        struct arm_firmware_clock start = {base, counter, hz};
+        assert(arm_firmware_time(&start, counter, hz, &actual) && actual == base);
+        assert(arm_firmware_time(&start, counter + 30 * hz - 1, hz, &actual));
+        assert(actual == base + 29);
+        assert(arm_firmware_time(&start, counter + 30 * hz, hz, &actual));
+        assert(actual == base + 30);
+        utc = base + 120;
+        code(key, digits);
+        assert(!factor_check(key, base + 30, 0, digits, &accepted));
+        assert(arm_firmware_time(&start, counter + 120 * hz, hz, &actual));
+        assert(actual == utc && factor_check(key, actual, 0, digits, &accepted));
+        assert(accepted == utc / 30);
+        assert(!factor_check(key, actual, accepted, digits, &accepted));
+        assert(!arm_firmware_time(&start, counter - 1, hz, &actual));
+        assert(!arm_firmware_time(&start, counter, hz + 1, &actual));
+        assert(!arm_firmware_time(&start, counter, 0, &actual));
+        assert(actual == utc);
+    }
+    utc = base;
+    struct arm_firmware_clock bad = {0};
+    assert(!arm_firmware_time(&bad, 0, 0, &actual));
+    bad.frequency = 24000000;
+    assert(!arm_firmware_time(&bad, 0, bad.frequency, &actual));
+    bad.utc = base;
+    assert(!arm_firmware_time(&bad, UINT64_MAX, bad.frequency, &actual));
+    bad.frequency = UINT64_MAX;
+    assert(!arm_firmware_time(&bad, 0, bad.frequency, &actual));
+    bad.frequency = 999;
+    assert(!arm_firmware_time(&bad, 0, bad.frequency, &actual));
+    bad.utc = 253402300799ULL;
+    bad.frequency = 24000000;
+    assert(arm_firmware_time(&bad, 0, bad.frequency, &actual) && actual == bad.utc);
+    assert(!arm_firmware_time(&bad, bad.frequency, bad.frequency, &actual));
+    bad.utc++;
+    assert(!arm_firmware_time(&bad, 0, bad.frequency, &actual));
+    puts("PASS ARM64 firmware UTC: counter rates, rollover, delayed ticks, TOTP replay and invalid samples");
+}
 static void primitive_tests(void) {
     const char *key="12345678901234567890";
     const unsigned hotp[]={755224,287082,359152,969429,338314,254676,287922,162583,399871,520489};
@@ -62,6 +110,7 @@ static void primitive_tests(void) {
     puts("PASS: RFC 4226/6238 vectors, AEAD tamper checks, UID binding and UTC calendar");
 }
 int main(void) {
+    arm_firmware_tests();
     primitive_tests();auth_init(&io);auth_tick(mono);
     input("alice");password("Ordinary-test-491");password("Root-admin-test-785");
     assert(auth_logged_in()&&!auth_factor_enabled());
@@ -90,6 +139,14 @@ int main(void) {
     wait_retry();login("wrong-password");assert(!auth_logged_in()&&!strstr(auth_prompt(),"Authenticator"));
     wait_retry();login("Ordinary-test-491");input(recovery[1]);assert(auth_logged_in());
     command("passwd");input("Ordinary-test-491");finish();utc+=30;factor_input(secret);
+    assert(strstr(auth_prompt(),"New password"));
+    input("Temporary-password-018");assert(strstr(auth_prompt(),"Confirm"));
+    struct auth_database unchanged=saved;
+    mono+=180;assert(auth_expire(mono));
+    assert(auth_logged_in()&&!auth_prompting()&&auth_factor_enabled());
+    assert(!memcmp(&unchanged,&saved,sizeof saved)&&!*auth_input());
+    wait_retry();
+    command("passwd");input("Ordinary-test-491");finish();utc+=30;factor_input(secret);
     assert(strstr(auth_prompt(),"New password"));password("Changed-password-459");
     command("lock");login("Changed-password-459");utc+=30;factor_input(secret);assert(auth_logged_in());
     command("lock");clock_fail=true;login("Changed-password-459");input(recovery[2]);assert(auth_logged_in());clock_fail=false;
@@ -97,7 +154,12 @@ int main(void) {
     assert(!auth_logged_in()&&!memcmp(&before,&saved,sizeof before));save_fail=false;
     wait_retry();login("Changed-password-459");factor_input(secret);assert(auth_logged_in());
     command("lock");login("Changed-password-459");mono+=181;auth_tick(mono);assert(!auth_logged_in()&&!strstr(auth_prompt(),"Authenticator"));
-    wait_retry();login("Changed-password-459");input(recovery[3]);assert(auth_logged_in());
+    struct auth_io serial=io;serial.enrollment_screen=false;
+    auth_init(&serial);auth_tick(mono);login("Changed-password-459");
+    assert(!auth_logged_in()&&strstr(auth_prompt(),"Authenticator"));
+    input(recovery[3]);assert(auth_logged_in());
+    auth_init(&io);auth_tick(mono);login("Changed-password-459");utc+=30;factor_input(secret);
+    assert(auth_logged_in());
     command("2fa disable");input("Changed-password-459");finish();utc+=30;factor_input(secret);assert(!auth_factor_enabled());
     command("lock");login("Changed-password-459");assert(auth_logged_in()&&!auth_prompting());
     command("2fa enable");input("Changed-password-459");finish();assert(*auth_setup_secret());auth_key(27);assert(!*auth_setup_secret()&&!*auth_setup_uri()&&!auth_factor_enabled());

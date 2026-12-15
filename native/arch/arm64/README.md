@@ -6,11 +6,25 @@ not run underneath it. The allocator, MNFS, accounts, password hashing, file
 commands, fonts and GUI are shared with x86_64. The ARM exception, page-table,
 GIC, PSCI, PL011, VirtIO and firmware code is original C/assembly.
 
+## Authentication clock
+
+The kernel reads an enabled PL031 RTC when provided by the device tree.
+On systems where firmware owns the RTC, the UEFI loader pairs a UTC sample
+with the Arm generic physical counter. Elapsed whole seconds come from
+counter deltas at the sampled frequency. This keeps time through delayed or
+coalesced scheduler interrupts, including the time spent leaving firmware.
+A missing UTC source, a reset counter or a changed frequency makes this
+fallback unavailable. An enrolled account can still use a one-use recovery
+code with its password. The TOTP window and persisted replay checks apply
+unchanged. Set the firmware clock to UTC if it provides no timezone. After
+a VM pause, verify the guest clock if the hypervisor also paused the counter.
+
 ## Build and boot
 
-Build/QA dependencies stay on the host. Neither native ISO contains Python,
-Linux, Firefox or CTF programs. Those applications remain in the separate
-[desktop preview](../../../live/README.md).
+Build and QA tools stay on the host. The default native images do not include
+Linux. A Full desktop installer can also carry the optional [RV64 Linux
+guest](../../guest/README.md), which runs inside mnOS after user confirmation.
+The [Linux edition](../../../live/README.md) boots its own Linux kernel.
 
 From the repository root on an x86_64 or ARM64 Docker host:
 
@@ -80,23 +94,42 @@ The existing x86 33-TiB sparse-RAM test is **not** an ARM64 physical-RAM stress
 test. Dynamic CPU allocation does not promise unlimited processors. Board RAM
 maps, GIC redistributor ranges, PSCI, CPU features and available RAM still apply.
 
-Hardware support requires a 4-KiB-capable AArch64 CPU, PSCI, PL011/SBSA-compatible
-UART and GICv2/v3. Firmware must expose FDT or the supported ACPI tables. ACPI
+Hardware support requires a 4-KiB-capable AArch64 CPU, PSCI and GICv2/v3.
+Output requires a usable UEFI GOP framebuffer or a PL011/SBSA-compatible UART.
+Direct boot without UEFI requires serial. Firmware must expose FDT or the supported ACPI tables. ACPI
 currently supports one GIC redistributor discovery range; FDT input is bounded
 and malformed/oversized tables fail closed. These requirements cover useful
 virtual and server-style platforms; **no physical board has been verified**.
 Raspberry Pi, Rockchip and Apple Silicon are not claimed to work from this ISO
 without their respective boot firmware and missing platform drivers.
 
+The installer reads UEFI console input first. On QEMU `virt` with AAVMF it
+can also drive an unclaimed modern VirtIO MMIO keyboard if the firmware has
+the transport but no keyboard driver. This fallback expects the private EDK II
+VirtioDevice layout tested with edk2-stable202502. It does not touch PCI
+keyboards or replace a bound firmware driver. If the firmware differs, use a
+firmware-supported USB keyboard during installation. Keep the modern MMIO
+keyboard in the VM for the native desktop. The installed kernel uses its own
+driver and does not call the firmware transport.
+
+The desktop requests up to 64 event buffers per VirtIO input device. It
+selects a supported power of two down to eight without enlarging the block
+or entropy queues. It copies a bounded group in order and returns the slots
+before dispatching events to the UI. A malformed completion stops that input
+device. Like any finite ring, a queue can still fill if the device produces
+events faster than the kernel can poll. The desktop VM test checks a burst
+of relative movements and a click on the applications menu.
+
 Native VirtIO drivers currently use modern **MMIO**, not PCI transports. FDT
 enumerates them. Generic PCI ECAM from FDT or ACPI MCFG also supports the new
 [native xHCI/UVC camera driver](../../USB.md), using firmware-assigned BARs.
 ACPI-only platforms can boot and use GOP/serial, but do not yet have an AML
-interpreter or native PCI block/input drivers. They may seed a
-4-KiB, one-use password-salt pool from the UEFI RNG protocol before handoff.
-Each consumed byte is erased; pool exhaustion or unavailable entropy refuses
-new password hashes. FDT VirtIO RNG requests check returned byte counts and can
-replenish entropy. No timestamps or fixed seeds substitute for randomness.
+interpreter or native PCI block/input drivers. Before handoff, the UEFI loader
+can take a 256-bit seed from firmware RNG or TPM GetRandom. It initializes a
+rekeying ChaCha20 generator and erases the seed. The kernel tries VirtIO MMIO,
+the seeded generator and then CPU RNDR. It rejects short completions, constant
+samples and repeated words. With no trusted source it refuses to create
+passwords and reports reduced stack protection. See [security notes](../../SECURITY.md).
 
 The shared original process manager runs multiple static native C executables
 from MNFS at EL0, each with private RX code, RW/NX data/stack and translation
@@ -105,7 +138,8 @@ page reclamation also apply to ARM64. Applications are pinned to the boot CPU;
 this does not yet provide application scheduling across CPUs. See the
 [native process ABI and validation](../../README.md#run-native-programs-from-mnfs).
 
-Secure Boot must be disabled for the unsigned original kernel. Native network,
+The unsigned build requires Secure Boot off. See the separate
+[verified native boot procedure](../../installer/SECURE-BOOT.md). Native network,
 Wi-Fi, general USB hub/HID support, accelerated GPU, POSIX/Linux ABI, CPU hotplug, task migration, NUMA
 policy and arbitrary-size/POSIX executable loading remain unimplemented. The Linux desktop
 provides those applications/drivers separately. These boot tests are not a

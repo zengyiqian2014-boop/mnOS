@@ -42,6 +42,7 @@ static inline uint8_t inb(uint16_t p) {
     __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p));
     return v;
 }
+void serial_poll_input(void);
 static inline void outl(uint16_t p, uint32_t v) {
     __asm__ volatile("outl %0,%1" ::"a"(v), "Nd"(p));
 }
@@ -64,6 +65,10 @@ static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b, 
 }
 #endif
 bool arch_random(uint8_t *, size_t);
+void stack_guard_init(void);
+uintptr_t stack_guard_page(void);
+void memory_seal_stack_guard(void);
+const char *stack_guard_status(void);
 bool arch_time(uint64_t *);
 #ifndef __aarch64__
 void rng_pci_probe(unsigned, unsigned, unsigned, uint16_t, uint16_t);
@@ -104,6 +109,7 @@ struct boot_info {
     struct framebuffer fb;
     uintptr_t mb_start, mb_end;
     bool selftest;
+    bool secure_boot;
     const void *rsdp;
 };
 extern struct boot_info boot;
@@ -213,9 +219,12 @@ void files_init(void);
 void files_session(void);
 struct mnfs;
 struct mnfs *files_volume(const char **);
+int files_copy(const char *, const char *);
+int files_move(const char *, const char *);
 bool files_command(const char *, void (*)(const char *));
 void ui_tick(void);
 void ui_key(char);
+void ui_serial_key(char);
 void ui_pointer(int, int, bool);
 void ui_program_output(const char *);
 void ui_panic(const char *);

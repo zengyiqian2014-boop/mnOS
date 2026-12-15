@@ -14,7 +14,7 @@ static int transmit(void *p,const void *in,size_t n){(void)p;assert(((const uint
 static int bad_receive(void *p,void *out,size_t n){(void)p;(void)out;return (int)n+1;}
 static bool entropy(uint8_t *p,size_t n){memset(p,0xa3,n);return true;}
 int main(void){
-    struct guest g;uint8_t *ram=calloc(1,GUEST_RAM+32);assert(ram);memset(ram+GUEST_RAM,0x5a,32);guest_init(&g,ram,GUEST_RAM);
+    struct guest g;uint8_t *ram=calloc(1,GUEST_BOOT_WINDOW+32);assert(ram);memset(ram+GUEST_BOOT_WINDOW,0x5a,32);guest_init(&g,ram,GUEST_BOOT_WINDOW);
     uint8_t root[700];memset(root,0x43,sizeof root);
     struct guest_devices devices={.root=root,.root_size=sizeof root,.disk_read=read_disk,.disk_write=write_disk,.disk_sync=sync_disk,.transmit=transmit,.receive=bad_receive,.random=entropy};
     g.opaque=&devices;g.device=guest_device_call;uint64_t a[4]={0,0,GUEST_BASE+4090,1024},value;
@@ -33,7 +33,7 @@ int main(void){
     assert(!guest_device_call(&g,GD_READ,a,&value)&&reads==2);
     for(unsigned i=0;i<GUEST_DISK_IO_MAX;i++)assert(ram[4090+i]==(uint8_t)(i*29+(i>>9)));
     a[3]=GUEST_DISK_IO_MAX+512;assert(guest_device_call(&g,GD_WRITE,a,&value)==-3&&writes==2);
-    a[3]=GUEST_DISK_IO_MAX;a[2]=GUEST_BASE+GUEST_RAM-GUEST_DISK_IO_MAX+1;
+    a[3]=GUEST_DISK_IO_MAX;a[2]=GUEST_BASE+GUEST_BOOT_WINDOW-GUEST_DISK_IO_MAX+1;
     assert(guest_device_call(&g,GD_WRITE,a,&value)==-3&&writes==2);
     a[2]=GUEST_BASE+4090;a[1]=GUEST_DISK_BYTES-512;
     assert(guest_device_call(&g,GD_READ,a,&value)==-3&&reads==2);
@@ -43,7 +43,7 @@ int main(void){
     assert(guest_device_call(&g,GD_SYNC,a,&value)==-1&&syncs==1);
     io_failure=false;assert(!guest_device_call(&g,GD_SYNC,a,&value)&&syncs==2);
     a[3]=512;a[1]=512;
-    a[2]=GUEST_BASE+GUEST_RAM-511;assert(guest_device_call(&g,GD_WRITE,a,&value)==-3&&writes==3);
+    a[2]=GUEST_BASE+GUEST_BOOT_WINDOW-511;assert(guest_device_call(&g,GD_WRITE,a,&value)==-3&&writes==3);
     a[2]=UINT64_MAX-127;assert(guest_device_call(&g,GD_READ,a,&value)==-3&&reads==3);
     a[2]=GUEST_BASE;a[1]=UINT64_MAX-511;assert(guest_device_call(&g,GD_WRITE,a,&value)==-3&&writes==3);
     a[1]=0;a[0]=0;assert(guest_device_call(&g,GD_WRITE,a,&value)==-4);
@@ -62,6 +62,6 @@ int main(void){
     /* An unprivileged ECALL traps inside Linux and never enters host devices. */
     uint8_t code[]={0x73,0,0,0};assert(guest_copy(&g,g.pc,code,4));g.privilege=0;g.x[17]=0x09004d4e;g.x[16]=GD_WRITE;
     guest_run(&g,1);assert(g.cause==8&&writes==3);
-    for(unsigned i=0;i<32;i++)assert(ram[GUEST_RAM+i]==0x5a);free(ram);
+    for(unsigned i=0;i<32;i++)assert(ram[GUEST_BOOT_WINDOW+i]==0x5a);free(ram);
     puts("GUEST DEVICES PASS: bounded 128 KiB disk transactions, sync/failure propagation, read-only root, crossed pages, network bounds, entropy, event queue and U-mode isolation");
 }

@@ -38,13 +38,33 @@ builder with a registered `qemu-riscv64` binfmt handler and permission to mount
 ```sh
 cd native
 guest/build.sh
+bash tests/guest_boot.sh
 bash guest/build-debian.sh
 make host-tests
 GUEST=1 installer/build.sh
 ```
 
-`build.sh` pins the Linux, BusyBox and musl source archives by SHA256. The tiny
-bootstrap is static LP64/musl. The mounted Debian filesystem uses the normal
+`tests/guest_boot.sh` runs the compiled Linux image and its initial RAM disk
+in the hosted build of the mnOS interpreter. It checks the running kernel and
+BusyBox versions, a shell pipeline and a clean shutdown. It uses the minimum
+128 MiB guest configuration. The device tree is handed off below 64 MiB and
+the 3 MiB framebuffer starts at 64 MiB. The installed desktop sizes guest RAM
+separately. APT and GUI application checks run later on the installed system.
+
+`build.sh` verifies the SHA-256 digests of Linux 6.12.121, BusyBox 1.38.0
+and musl 1.2.6. The latter includes the upstream fix for CVE-2025-26519.
+BusyBox labels 1.38.0 unstable. This remains preview media. Build output for
+the static toolchain and kernel is cached separately for each set of source
+digests. Use a fresh trusted build directory for releases. The packaging step
+checks the three archives again against `SOURCES.sha256` before adding them.
+
+The guest kernel build checks its final configuration for strong stack
+protection, strict kernel RWX, hardened user copies, fortified memory
+operations and list integrity checks. These options apply inside the guest.
+The interpreter itself runs with native kernel privileges. It is unsuitable
+as a security boundary for running untrusted code.
+
+The small bootstrap uses static LP64/musl. The Debian filesystem uses the normal
 LP64D/glibc ABI; the original interpreter implements F and D without host floating
 point. Debian packages are authenticated by Debian's archive keys. Package
 versions are recorded in `build/guest/DEBIAN-PACKAGES.tsv`; builds use the current
@@ -212,7 +232,15 @@ Forced stop is equivalent to a power failure: unflushed work can be lost. Stoppi
 wipes RAM, not the persistent data file. Closing the window leaves jobs running.
 The guest defaults off after every host login. `linux pause` freezes execution;
 `linux resume` continues it. Ordinary idle waits yield the CPU without stopping
-scheduled jobs. Time follows the host's monotonic timer, not instruction count.
+scheduled jobs. Guest time follows the host's monotonic timer.
+
+At 100 Hz, a fixed 100,000 instructions per tick capped a busy guest at
+10 million instructions per second. When the host finishes that work early,
+the guest can use the rest of a 5 ms time slice, up to 500,000 instructions in
+total. Slower hosts keep the original 100,000 instruction budget and 32 ms
+guard. The host checks the clock between batches of at most 1,024 instructions.
+A device request can take longer. These limits apply to a running guest only.
+An idle or paused guest receives no extra work.
 
 RAM defaults to half the available host memory, up to 1 GiB. `linux memory MIB`
 changes the limit while stopped (128 MiB..512 GiB, bounded by available host RAM).

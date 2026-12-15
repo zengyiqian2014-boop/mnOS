@@ -4,6 +4,7 @@
 #include "mnfs.h"
 #include "file_api.h"
 #include "usercopy.h"
+#include "linux_guest.h"
 
 static int result(int error) {
     switch (error) {
@@ -17,6 +18,8 @@ static int result(int error) {
     case MN_NOTEMPTY: return -39;
     case MN_INVALID: return -22;
     case MN_RO: return -30;
+    case MN_BUSY: return -16;
+    case MN_CROSSDEV: return -18;
     default: return -5; /* I/O or checksum corruption: no success substitution. */
     }
 }
@@ -68,6 +71,7 @@ int64_t file_request(const struct task *t, uint32_t uid, uint64_t ptr, uint64_t 
     bool read = r.operation == NATIVE_FILE_READ || r.operation == NATIVE_FILE_STAT;
     if (!auth_path(p, !read)) return -13;
     if (!f) return -2;
+    if (!read && linux_guest_storage_busy(f,p)) return -16;
 
     if (r.operation == NATIVE_FILE_READ || r.operation == NATIVE_FILE_WRITE) {
         if (r.length > NATIVE_FILE_TRANSFER || r.offset > MNFS_MAX_FILE ||

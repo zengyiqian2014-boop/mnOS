@@ -2,6 +2,7 @@
 #include "kernel.h"
 #include "auth.h"
 #include "guest.h"
+#include "guest_slice.h"
 #include "guest_memory.h"
 #include "linux_guest.h"
 #include "guest_devices.h"
@@ -20,8 +21,10 @@ static unsigned pointer_x,pointer_y;
 static struct guest_memory memory;
 static uint64_t requested_mib, active_mib;
 static uint32_t memory_owner=UINT32_MAX;
-static uint8_t dtb[65536];
+static uint8_t dtb[GUEST_DTB_SIZE];
 static bool running, paused, confirming, shell_ready;
+static bool shutting_down, restart_after_shutdown;
+static void (*shutdown_output)(const char *);
 static uint32_t owner=UINT32_MAX;
 static unsigned requested_app, prompt_match;
 static uint64_t host_tick;
@@ -117,7 +120,7 @@ static bool storage_open(void (*out)(const char *)) {
     return true;
 }
 static char screen[128][321];
-static unsigned line_count=1,column,used,escape,utf_count,utf_need;
+static unsigned first_line,line_count=1,column,used,escape,utf_count,utf_need;
 static unsigned char utf[4];
 static unsigned char keys[256];
 static unsigned key_read,key_write;
@@ -127,16 +130,33 @@ static uint64_t guest_page_allocate(void) {
      * reserve at each allocation, not only when choosing its initial budget. */
     return pages_free() > (32u*1024u*1024u)/PAGE ? page_try_alloc() : 0;
 }
+static char *row_at(unsigned line) {
+    return screen[(first_line+line)%ARRAY_SIZE(screen)];
+}
 static void newline(void) {
-    if(line_count<128)line_count++;
-    else {for(unsigned i=1;i<128;i++)memcpy(screen[i-1],screen[i],sizeof screen[0]);}
-    memset(screen[line_count-1],0,sizeof screen[0]);column=used=0;
+    if(line_count<ARRAY_SIZE(screen))line_count++;
+    else first_line=(first_line+1)%ARRAY_SIZE(screen);
+    /* Reuse one row even for long apt output. Clear the previous tail too. */
+    memset(row_at(line_count-1),0,sizeof screen[0]);
+    column=used=0;
 }
 static void append(const unsigned char *s,unsigned n,unsigned cells) {
     if(column+cells>72||used+n>=sizeof screen[0])newline();
-    memcpy(screen[line_count-1]+used,s,n);used+=n;column+=cells;
-    screen[line_count-1][used]=0;
+    char *line=row_at(line_count-1);
+    /* A CR resets the cursor. Delay clearing until output actually replaces
+     * the line, preserving CRLF and erasing remnants of longer progress text. */
+    if(!used&&line[0])memset(line,0,sizeof screen[0]);
+    memcpy(line+used,s,n);used+=n;column+=cells;
+    line[used]=0;
 }
+/* Decode a complete sequence from the UART or the already-validated row. */
+static uint32_t codepoint(const unsigned char *bytes,unsigned n) {
+    if(n==1)return bytes[0];
+    uint32_t cp=bytes[0]&(n==2?31:n==3?15:7);
+    for(unsigned i=1;i<n;i++)cp=(cp<<6)|(bytes[i]&63);
+    return cp;
+}
+static unsigned cell_width(uint32_t cp){return cp>=0x1100?2:1;}
 static void output(void *unused,unsigned char c) {
     (void)unused;
     char text[2]={(char)c,0};log_write(text);
@@ -154,10 +174,9 @@ static void output(void *unused,unsigned char c) {
         if((c&0xc0)==0x80) {
             utf[utf_count++]=c;
             if(utf_count==utf_need) {
-                uint32_t cp=utf[0] & (utf_need==2?31:utf_need==3?15:7);
-                for(unsigned i=1;i<utf_need;i++)cp=(cp<<6)|(utf[i]&63);
+                uint32_t cp=codepoint(utf,utf_need);
                 bool valid=(utf_need!=2||cp>=128)&&(utf_need!=3||cp>=2048)&&(utf_need!=4||cp>=65536)&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff);
-                if(valid)append(utf,utf_need,cp>=0x1100?2:1);
+                if(valid)append(utf,utf_need,cell_width(cp));
                 else append((const unsigned char *)"?",1,1);
                 utf_need=utf_count=0;
             }
@@ -168,14 +187,24 @@ static void output(void *unused,unsigned char c) {
     if(c>=0xc2&&c<=0xf4){utf[0]=c;utf_count=1;utf_need=c<0xe0?2:c<0xf0?3:4;return;}
     if(c=='\n'){newline();return;}
     if(c=='\r'){column=used=0;return;}
-    if(c=='\b'||c==127){if(used){do{used--;}while(used&&((unsigned char)screen[line_count-1][used]&0xc0)==0x80);screen[line_count-1][used]=0;if(column)column--;}return;}
+    if(c=='\b'||c==127){
+        if(used){
+            unsigned char *line=(unsigned char *)row_at(line_count-1);
+            unsigned end=used;
+            do{used--;}while(used&&(line[used]&0xc0)==0x80);
+            unsigned cells=cell_width(codepoint(line+used,end-used));
+            column=column>=cells?column-cells:0;
+            memset(line+used,0,end-used);
+        }
+        return;
+    }
     if(c=='\t'){do {append((const unsigned char *)" ",1,1);}while(column%8);return;}
     if(c<32||c>126)return;
     append(&c,1,1);
 }
 static int input(void *unused) {
     (void)unused;if(key_read==key_write)return -1;
-    unsigned char c=keys[key_read];key_read=(key_read+1)%sizeof keys;return c;
+    unsigned char c=keys[key_read];keys[key_read]=0;key_read=(key_read+1)%sizeof keys;return c;
 }
 static void pointer_flush(void) {
     if(!pointer_pending||(devices.tail+128-devices.head-1)%128<4)return;
@@ -215,15 +244,17 @@ static void console_key(unsigned char c) {
     if(next!=key_read){keys[key_write]=c;key_write=next;}
 }
 void linux_guest_key(unsigned char c) {
-    if(!running||paused||queued_command||!auth_logged_in()||owner!=auth_uid())return;
+    if(!running||paused||shutting_down||queued_command||!auth_logged_in()||owner!=auth_uid())return;
     if(graphical)graphical_key(c);else console_key(c);
 }
 void linux_guest_clear(void) {
     running=paused=confirming=shell_ready=false;key_read=key_write=prompt_match=0;
+    shutting_down=restart_after_shutdown=false;shutdown_output=NULL;
     queued_command=NULL;requested_app=0;owner=UINT32_MAX;
     memset(desktop_id,0,sizeof desktop_id);memset(desktop_command,0,sizeof desktop_command);
     memset(package_target,0,sizeof package_target);memset(package_command,0,sizeof package_command);
-    memset(keys,0,sizeof keys);memset(screen,0,sizeof screen);line_count=1;column=used=escape=utf_count=utf_need=0;
+    auth_wipe(keys,sizeof keys);auth_wipe(utf,sizeof utf);auth_wipe(screen,sizeof screen);
+    line_count=1;first_line=column=used=escape=utf_count=utf_need=0;
     /* Return every private page to the host after wiping it, including the
      * sparse page tables. Stopping a guest no longer retains a 64 MiB buffer. */
     net_stop();memset(&devices,0,sizeof devices);memset(&storage,0,sizeof storage);graphical=false;
@@ -237,21 +268,50 @@ static bool session(void) {
     if(owner!=UINT32_MAX && (!auth_logged_in()||owner!=auth_uid()))linux_guest_clear();
     return auth_logged_in();
 }
+/* Guest-free and guest-enabled images use the same host code. Their linker
+ * symbols, including the zero-length ranges in guest-image.S, describe what
+ * is actually present. Query them without touching user session state. */
+bool linux_guest_available(void) {
+    return (uintptr_t)linux_image_end > (uintptr_t)linux_image_start &&
+           (uintptr_t)linux_dtb_end > (uintptr_t)linux_dtb_start &&
+           (uintptr_t)linux_root_end > (uintptr_t)linux_root_start;
+}
+static bool guest_access(void (*out)(const char *)) {
+    if (!session()) {
+        out("Sign in to manage your Linux guest.");
+        return false;
+    }
+    if (!linux_guest_available()) {
+        out(linux_guest_status());
+        out("For Debian and APT, use the native ISO with Linux apps.");
+        return false;
+    }
+    return true;
+}
 bool linux_guest_enabled(void){session();return running;}
 bool linux_guest_prompting(void){session();return confirming;}
+bool linux_guest_shutdown_pending(void){session();return shutting_down;}
+bool linux_guest_storage_busy(const struct mnfs *volume,const char *local_path) {
+    /* Filesystem queries must not call session(): a query during account
+     * transition must not clear guest RAM or release its disk as a side effect. */
+    if(!running||!storage.volume||volume!=storage.volume||!local_path||local_path[0]!='/')return false;
+    size_t n=strlen(local_path),stored=strlen(storage.path);
+    while(n>1&&local_path[n-1]=='/')n--;
+    return n==1||(n<=stored&&!strncmp(local_path,storage.path,n)&&(n==stored||storage.path[n]=='/'));
+}
 const char *linux_guest_requested_app(void){return requested_app<ARRAY_SIZE(apps)?apps[requested_app].name:
     requested_app==DESKTOP_REQUEST?desktop_id:package_target;}
 static bool start(void (*out)(const char *)) {
     size_t image_size=(size_t)(linux_image_end-linux_image_start);
     size_t dtb_size=(size_t)(linux_dtb_end-linux_dtb_start);
-    if(!image_size){out("Linux guest payload is not included in this build.");return false;}
-    if(image_size>GUEST_DTB-GUEST_LOAD||dtb_size>65536){out("Invalid bundled Linux image extent.");return false;}
+    if(!linux_guest_available()){out(linux_guest_status());return false;}
+    if(image_size>GUEST_DTB-GUEST_LOAD||dtb_size>sizeof dtb){out("Invalid bundled Linux image extent.");return false;}
     linux_guest_clear();
     uint64_t free=pages_free(), reserve=(32u*1024u*1024u)/PAGE;
-    if(free<=reserve+(128u*1024u*1024u)/PAGE){out("At least 160 MiB free host RAM is required.");return false;}
+    if(free<=reserve+GUEST_MIN_RAM/PAGE){out("At least 160 MiB free host RAM is required.");return false;}
     uint64_t available=(free-reserve)/(1024u*1024u/PAGE);
     uint64_t size=requested_mib?requested_mib:available/2;
-    if(!requested_mib){if(size>1024)size=1024;if(size<128)size=128;}
+    if(!requested_mib){if(size>1024)size=1024;if(size<GUEST_MIN_MIB)size=GUEST_MIN_MIB;}
     if(size>available){out("Requested guest RAM exceeds available host memory. Stop the guest and choose a smaller limit.");return false;}
     memory=(struct guest_memory){.bytes=size*1024u*1024u,.budget=free-reserve,.allocate=guest_page_allocate,.pointer=phys_pointer,.release=page_free};
     memcpy(dtb,linux_dtb_start,dtb_size);
@@ -283,7 +343,8 @@ static void queue_app(unsigned app,void (*out)(const char *)) {
     if(queued_command)out("Linux app queued; waiting for the guest shell.");
 }
 static bool package_request(const char *target,bool inspect,void (*out)(const char *)) {
-    if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(!guest_access(out))return false;
+    if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     size_t n=strlen(target);
     bool archive=n>4&&!strcmp(target+n-4,".deb");
     if(!n||n>=sizeof package_target||(!archive&&(inspect||!package_name(target)))) {
@@ -321,7 +382,8 @@ static bool package_request(const char *target,bool inspect,void (*out)(const ch
     log_write("LINUX SIMULATION: confirmation requested\n");return true;
 }
 bool linux_guest_open(const char *app,void (*out)(const char *)) {
-    if(!session()){out("Sign in to manage your Linux guest.");return false;}
+    if(!guest_access(out))return false;
+    if(shutting_down){out("Linux shutdown is pending. Wait for power-off before opening another app.");return false;}
     unsigned i=0;while(i<ARRAY_SIZE(apps)&&strcmp(app,apps[i].id))i++;
     if(i==ARRAY_SIZE(apps)&&!installed_desktop_id(app)) {
         out("Use linux apps for shortcuts, or linux open DESKTOP_ID.desktop for an installed app.");
@@ -364,9 +426,37 @@ bool linux_guest_confirm(bool enable,void (*out)(const char *)) {
     else if(app==PACKAGE_REQUEST){memcpy(package_target,selected,sizeof selected);memcpy(package_command,command,sizeof command);}
     queue_app(app,out);return true;
 }
+static void shutdown_request(bool restart,bool force,void (*out)(const char *)) {
+    if(!running) {
+        if(restart)linux_guest_open("terminal",out);
+        else {linux_guest_clear();out(state);log_write("LINUX SIMULATION: disabled\n");}
+        return;
+    }
+    if(force) {
+        out("WARNING: forced Linux power cut; unsaved files and package changes may be lost.");
+        out("警告：强制切断 Linux，未保存的文件和软件包修改可能丢失。");
+        linux_guest_clear();log_write("LINUX SIMULATION: forced power cut\n");
+        if(restart)start(out);
+        else {state="Forced power cut / RAM cleared / disk consistency not guaranteed";out(state);}
+        return;
+    }
+    if(shutting_down){out(state);out("No automatic power cut. Use linux stop --force only if you accept data loss.");return;}
+    if(queued_command||!shell_ready||key_read!=key_write) {
+        out("Linux shell is busy; shutdown was not sent and guest RAM was retained.");
+        out("Finish or cancel the current console command, then retry. Forced power cut: linux stop --force.");
+        return;
+    }
+    out("Save application documents and finish background package/file writes before shutdown.");
+    out("Guest poweroff syncs then powers off; it does not gracefully close every application.");
+    paused=false;shutting_down=true;restart_after_shutdown=restart;shutdown_output=out;
+    state=restart?"Shutdown requested / waiting for guest power-off before restart":
+                  "Shutdown requested / waiting for guest power-off / RAM retained";
+    queued_command="poweroff";
+    out(state);log_write("LINUX SIMULATION: shutdown requested\n");
+}
 bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     if(strcmp(cmd,"linux")&&strncmp(cmd,"linux ",6))return false;
-    if(!session()){out("Sign in to manage your Linux guest.");return true;}
+    if(!guest_access(out))return true;
     const char *p=cmd[5]?cmd+6:"status";
     if(!strcmp(p,"status")){out(state);out("RV64GC / Sv39 / Debian riscv64 / APT / X11 framebuffer");
         char size[32];number(size,active_mib?active_mib:requested_mib);out("RAM limit in MiB (0 = automatic when stopped):");out(size);
@@ -386,7 +476,7 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
         if(!strcmp(p+7,"auto")){requested_mib=0;memory_owner=auth_uid();out("Automatic RAM: up to 1 GiB, bounded by free host memory.");return true;}
         uint64_t value=0;const char *q=p+7;
         for(;*q>='0'&&*q<='9';++q){if(value>524288/10){value=UINT64_MAX;break;}value=value*10+(unsigned)(*q-'0');}
-        if(*q||value<128||value>524288)out("Usage: linux memory auto | linux memory MIB (128..524288, subject to free host RAM)");
+        if(*q||value<GUEST_MIN_MIB||value>524288)out("Usage: linux memory auto | linux memory MIB (128..524288, subject to free host RAM)");
         else {requested_mib=value;memory_owner=auth_uid();out("Guest RAM limit set. Opening the guest still requires confirmation.");}
     }
     else if(!strcmp(p,"apps")){for(unsigned i=0;i<ARRAY_SIZE(apps);i++){out(apps[i].id);out(apps[i].name);}
@@ -395,16 +485,18 @@ bool linux_guest_command(const char *cmd,void (*out)(const char *)) {
     else if(!strncmp(p,"convert ",8)){package_request(p+8,false,out);}
     else if(!strncmp(p,"inspect ",8)){package_request(p+8,true,out);}
     else if(!strcmp(p,"start")||!strcmp(p,"enable")){linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"restart")){if(running)start(out);else linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"pause")){if(running){paused=true;state="Paused / guest RAM retained";}out(state);}
-    else if(!strcmp(p,"resume")){if(running){paused=false;state="Running / Linux in original RV64 interpreter";out(state);}else linux_guest_open("terminal",out);}
-    else if(!strcmp(p,"stop")||!strcmp(p,"disable")){linux_guest_clear();out(state);log_write("LINUX SIMULATION: disabled\n");}
+    else if(!strcmp(p,"restart")||!strcmp(p,"restart --force")){shutdown_request(true,!strcmp(p,"restart --force"),out);}
+    else if(!strcmp(p,"pause")){if(shutting_down)out("Cannot pause a pending shutdown. Wait for guest power-off.");else {if(running){paused=true;state="Paused / guest RAM retained";}out(state);}}
+    else if(!strcmp(p,"resume")){if(shutting_down)out(state);else if(running){paused=false;state="Running / Linux in original RV64 interpreter";out(state);}else linux_guest_open("terminal",out);}
+    else if(!strcmp(p,"stop")||!strcmp(p,"disable")||!strcmp(p,"stop --force")||!strcmp(p,"disable --force")){
+        shutdown_request(false,!strcmp(p,"stop --force")||!strcmp(p,"disable --force"),out);}
     else if(!strncmp(p,"send ",5)){
-        if(!running||paused||confirming)out("Linux simulation is off or paused. Open a Linux app or resume first.");
+        if(shutting_down)out("Linux shutdown is pending; additional console commands were not sent.");
+        else if(!running||paused||confirming)out("Linux simulation is off or paused. Open a Linux app or resume first.");
         else if(queued_command)out("Wait for the queued Linux app before sending another command.");
         else if(strlen(p+5)+1>=sizeof keys-(key_write+sizeof keys-key_read)%sizeof keys)out("Linux input is too long; it was not sent.");
         else {for(p+=5;*p;p++)console_key((unsigned char)*p);console_key('\n');}}
-    else out("Usage: linux memory auto|MIB; linux convert TARGET|inspect FILE.deb; linux apps|open APP|start|status|stats|pause|resume|stop|restart|enable|disable|send COMMAND");
+    else out("Usage: linux memory auto|MIB; linux convert TARGET|inspect FILE.deb; linux apps|open APP|start|status|stats|pause|resume|enable|send COMMAND; linux stop|disable|restart [--force]");
     return true;
 }
 void linux_guest_tick(void) {
@@ -421,34 +513,46 @@ void linux_guest_tick(void) {
         /* Device-tree timebase is 10 MHz. Keep sleeping/background timers
          * alive; an idle shell is not proof that every user job has exited. */
         if(vm.time<vm.deadline&&!(vm.ie&vm.ip)) {
-            state="Idle / CPU frozen until input or the next guest timer";return;
+            if(!shutting_down)state="Idle / CPU frozen until input or the next guest timer";return;
         }
     }
-    state="Running / Linux in original RV64 interpreter";
-    /* Keep host input responsive even when mnOS itself runs under a slow
-     * emulator. A fixed 100k-instruction interrupt handler can hold off the
-     * UART long enough to overflow its FIFO during a paste. Real hardware
-     * can still use the full budget; slow hosts yield after about 32 ms. */
-    uint64_t slice=usb_millis();
-    for(unsigned left=100000;left;) {
-        unsigned batch=left>1024?1024:left;guest_run(&vm,batch);left-=batch;
-        if(vm.waiting||vm.stopped||memory.failed||usb_millis()-slice>=32)break;
+    if(!shutting_down)state="Running / Linux in original RV64 interpreter";
+    /* Check the wall clock at batch boundaries. Never extend a slice past
+     * an idle, power-off or allocation-failure signal from the interpreter. */
+    uint64_t slice=usb_millis(),spent=0;
+    for(unsigned used=0;;) {
+        unsigned batch=guest_slice_batch(used,spent);
+        if(!batch)break;
+        guest_run(&vm,batch);
+        used+=batch;
+        spent=usb_millis()-slice;
+        if(vm.waiting||vm.stopped||memory.failed)break;
     }
-    stats.run_ms+=usb_millis()-slice;
+    stats.run_ms+=spent;
     if(memory.failed){linux_guest_clear();state="Guest memory exhausted / simulation stopped / host memory returned";log_write("LINUX GUEST: memory exhausted, stopped safely\n");return;}
     if(vm.stopped){
         bool fault=vm.stopped!=1;
+        bool restart=restart_after_shutdown&&!fault;
+        uint32_t previous_owner=owner;
+        void (*notify)(const char *)=shutdown_output;
         log_write("LINUX GUEST: stopped, cause=");log_hex(vm.cause);log_write(" pc=");log_hex(vm.pc);log_write("\n");
         linux_guest_clear();state=fault?"Guest fault / simulation off / RAM cleared":"Guest powered off / simulation off / RAM cleared";
+        if(restart&&notify&&auth_logged_in()&&auth_uid()==previous_owner) {
+            notify("Linux powered off. Starting the requested new guest session.");
+            log_write("LINUX SIMULATION: restarting after guest poweroff\n");
+            start(notify);
+        }
     } else if(shell_ready&&queued_command&&key_read==key_write) {
         const char *p=queued_command;queued_command=NULL;
         for(;*p;p++)console_key((unsigned char)*p);console_key('\n');
         log_write("LINUX SIMULATION: app sent to guest shell\n");
     }
 }
-const char *linux_guest_status(void){return state;}
-const char *linux_guest_line(unsigned n){return n<line_count?screen[n]:"";}
-unsigned linux_guest_lines(void){return line_count;}
+const char *linux_guest_status(void) {
+    return linux_guest_available() ? state : "Linux apps are not included in this image.";
+}
+unsigned linux_guest_lines(void){return running&&auth_logged_in()&&owner==auth_uid()?line_count:0;}
+const char *linux_guest_line(unsigned n){return n<linux_guest_lines()?row_at(n):"";}
 uint64_t linux_guest_instructions(void){return vm.retired;}
 bool linux_guest_graphical(void){return graphical&&running;}
 bool linux_guest_pixels(unsigned row,uint32_t *pixels,unsigned n) {
@@ -456,7 +560,7 @@ bool linux_guest_pixels(unsigned row,uint32_t *pixels,unsigned n) {
     return guest_read(&vm,GUEST_FB+(uint64_t)row*GUEST_WIDTH*4,pixels,(size_t)n*4);
 }
 void linux_guest_pointer(unsigned x,unsigned y,bool pressed) {
-    if(!session()||!running||paused||!graphical||x>=GUEST_WIDTH||y>=GUEST_HEIGHT)return;
+    if(!session()||!running||paused||shutting_down||!graphical||x>=GUEST_WIDTH||y>=GUEST_HEIGHT)return;
     /* Coalesce motion while the ring is full, preserving the latest button
      * state so a release cannot disappear and leave a guest drag stuck. */
     pointer_x=x;pointer_y=y;pointer_pressed=pressed;pointer_pending=true;pointer_flush();

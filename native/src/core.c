@@ -6,7 +6,11 @@ struct boot_info boot;
 char cpu_brand[49];
 bool cpu_smep, cpu_smap;
 
+static bool serial_available;
 static void serial_init(void) {
+    /* Unmapped ISA ports commonly return all ones, including DATA_READY.
+     * Never treat that value as proof of a console. */
+    if (inb(0x3fd) == 0xff) return;
     outb(0x3f9, 0);
     outb(0x3fb, 0x80);
     outb(0x3f8, 1);
@@ -14,8 +18,21 @@ static void serial_init(void) {
     outb(0x3fb, 3);
     outb(0x3fa, 0xc7);
     outb(0x3fc, 0x0b);
+    serial_available = inb(0x3fb) == 3;
+}
+void serial_poll_input(void) {
+    if (!serial_available) return;
+    /* Keep a bounded batch so a fast console cannot monopolize a tick. */
+    for (unsigned n = 0; n < 64; n++) {
+        uint8_t status = inb(0x3fd);
+        if (status == 0xff || !(status & 1)) return;
+        uint8_t data = inb(0x3f8);
+        if (!(status & 0x1c)) /* Discard break, parity and framing errors. */
+            ui_serial_key((char)data);
+    }
 }
 void log_write(const char *s) {
+    if (!serial_available) return;
     static unsigned lock;
     uint64_t flags;
     __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -80,6 +97,8 @@ static void parse_boot(uintptr_t address) {
             panic("invalid boot tag");
         if (tag->type == 0)
             break;
+        if (tag->type == MNOS_SECURE_BOOT_TAG && tag->size == 8)
+            boot.secure_boot = true;
         if(tag->type==MNOS_ENTROPY_TAG&&tag->size==MNOS_ENTROPY_TAG_SIZE) {
             uint32_t *fields=(void *)p;
             if(fields[2]==1)rng_firmware_seed((const uint8_t *)(p+16),fields[3]);
@@ -131,10 +150,10 @@ static void parse_boot(uintptr_t address) {
     if (!boot.map)
         panic("bootloader did not supply a memory map");
 }
-void kernel_main(uintptr_t address) {
+__attribute__((no_stack_protector)) void kernel_main(uintptr_t address) {
     serial_init();
     smp_bootstrap();
-    log_write("mnOS native 0.4 / x86_64\n");
+    log_write("mnOS native / x86_64\n");
     parse_boot(address);
     uint32_t a, b, c, d;
     cpuid(0x80000000, 0, &a, &b, &c, &d);
@@ -158,6 +177,7 @@ void kernel_main(uintptr_t address) {
     ++test_passed;
     interrupts_init();
     pci_scan();
+    stack_guard_init();
     usb_init();
     power_init();
     input_init();

@@ -175,31 +175,45 @@ static inline __attribute__((always_inline)) bool memory(struct guest *g,uint64_
     return memory_slow(g,addr,n,access,value);
 }
 static bool instruction(struct guest *g,uint32_t *raw,unsigned *size) {
-    uint64_t pa;if(g->pc&1){trap(g,0,g->pc);return false;}
-    uint8_t *p;
+    if(g->pc&1){trap(g,0,g->pc);return false;}
+    const uint8_t *p;
     struct guest_code_page *code=&g->code_page;
-    /* Reuse one already-authorized Sv39 instruction page. Compare the full
-     * virtual address, satp and privilege; SFENCE/satp writes invalidate it.
-     * SUM and MXR never grant instruction access. Read the actual bytes on
-     * every fetch so guest writes/FENCE.I cannot leave stale decoded code. */
+    unsigned offset=g->pc&4095;
+    /* Page-table walks authorize a complete Sv39 page. Reuse it only for the
+     * exact virtual page, satp and privilege. SFENCE/satp writes invalidate it.
+     * SUM and MXR never grant execute permission. Always reload the bytes. */
     if(code->pointer&&code->satp==g->satp&&code->privilege==g->privilege&&
        (g->pc^code->virtual_page)<4096) {
-        pa=code->physical_page|(g->pc&4095);p=code->pointer+(g->pc&4095);
+        p=code->pointer+offset;
     } else {
+        uint64_t pa;
         if(!translate(g,g->pc,0,&pa))return false;
-        if((g->satp>>60)==8){struct guest_tlb *t=&g->tlb[((g->pc>>12)*3)&255];p=t->pointer?t->pointer+(pa&4095):NULL;}
-        else p=physical(g,pa,2);
-        if(!p){trap(g,1,g->pc);return false;}
-        if((g->satp>>60)==8) {
-            code->virtual_page=g->pc&~UINT64_C(4095);code->physical_page=pa&~UINT64_C(4095);
-            code->satp=g->satp;code->privilege=g->privilege;code->pointer=p-(pa&4095);
+        if((g->satp>>60)==8){
+            struct guest_tlb *t=&g->tlb[((g->pc>>12)*3)&255];
+            if(!t->pointer){trap(g,1,g->pc);return false;}
+            code->virtual_page=g->pc&~UINT64_C(4095);
+            code->satp=g->satp;code->privilege=g->privilege;code->pointer=t->pointer;
+            p=code->pointer+offset;
+        } else {
+            /* Bare RAM can end in the middle of the last page. */
+            p=physical(g,pa,2);
+            if(!p){trap(g,1,g->pc);return false;}
+            if(g->ram_size-(size_t)(pa-GUEST_BASE)<4)goto halfword;
         }
     }
+    if(offset<=4092) {
+        uint32_t pair=(uint32_t)le(p,4);
+        if((pair&3)==3){*raw=pair;*size=4;}
+        else {*raw=(uint16_t)pair;*size=2;}
+        return true;
+    }
+halfword:
+    /* The last halfword may be complete. Only a 32-bit instruction needs
+     * execute permission and a separate translation for the following page. */
     *raw=(uint32_t)le(p,2);*size=2;
     if((*raw&3)==3){
         uint64_t high;
-        if((pa&4095)<=4092&&g->ram_size>=4&&pa>=GUEST_BASE&&pa-GUEST_BASE<=g->ram_size-4)high=le(p+2,2);
-        else if(!memory(g,g->pc+2,2,0,&high))return false;
+        if(!memory(g,g->pc+2,2,0,&high))return false;
         *raw|=(uint32_t)high<<16;*size=4;
     }
     return true;

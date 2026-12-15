@@ -173,15 +173,32 @@ void print(const Metadata &info) {
              <<"\nDepends: "<<(info.depends.empty()?"none":info.depends)<<"\nPre-Depends: "<<(info.predepends.empty()?"none":info.predepends)
              <<"\nRuntime: original mnOS host -> Linux guest -> Debian package. No binary translation.\n";
 }
-int apps(const std::string &package) {
+struct Installed {std::string name,version,arch,files;};
+Installed query_installed(const std::string &package) {
     if(!package_query(package))throw std::runtime_error("Use one exact Debian package name.");
-    auto status=execute({"/usr/bin/dpkg-query","--show","--showformat=${Status}","--",package},true);
-    if(status.status||status.output!="install ok installed")throw std::runtime_error("Package is not fully installed: "+package);
-    auto files=execute({"/usr/bin/dpkg-query","--listfiles","--",package},true,8*1024*1024);
-    if(files.status)throw std::runtime_error("Cannot list installed package files.");
+    // One database read supplies the identity and file inventory. In contrast
+    // to --listfiles, db-fsys:Files prefixes each path with one formatting space.
+    const auto result=execute({"/usr/bin/dpkg-query","--show","--showformat=${Package}\x1f${Status}\x1f${Version}\x1f${Architecture}\x1f${db-fsys:Files}","--",package},true,8*1024*1024);
+    if(result.status)throw std::runtime_error("Package is not fully installed: "+package);
+    Words fields;size_t start=0;
+    for(unsigned i=0;i<4;i++) {
+        const auto end=result.output.find('\x1f',start);
+        if(end==std::string::npos)throw std::runtime_error("Incomplete installed package record.");
+        fields.push_back(result.output.substr(start,end-start));start=end+1;
+    }
+    if(fields[0]!=package.substr(0,package.find(':'))||fields[1]!="install ok installed"||
+       fields[2].empty()||control(fields[2])||fields[3].empty()||control(fields[3]))
+        throw std::runtime_error("Package is not fully installed: "+package);
+    return {fields[0],fields[2],fields[3],result.output.substr(start)};
+}
+int print_apps(const std::string &files) {
     unsigned found=0;size_t start=0;
-    while(start<files.output.size()) {
-        const auto end=files.output.find('\n',start);auto path=files.output.substr(start,end==std::string::npos?end:end-start);
+    while(start<files.size()) {
+        const auto end=files.find('\n',start);auto path=files.substr(start,end==std::string::npos?end:end-start);
+        if(!path.empty()) {
+            if(path[0]!=' ')throw std::runtime_error("Invalid installed package file inventory.");
+            path.erase(0,1); // Preserve all filename bytes after the format prefix.
+        }
         static const std::string prefix="/usr/share/applications/";
         if(path.compare(0,prefix.size(),prefix)==0) {
             auto id=path.substr(prefix.size());std::replace(id.begin(),id.end(),'/','-');
@@ -194,27 +211,36 @@ int apps(const std::string &package) {
     else std::cout<<"Entries come from package files; hidden/unlaunchable entries are rejected by the graphical application service.\n";
     return 0;
 }
+int apps(const std::string &package){return print_apps(query_installed(package).files);}
 void changes_allowed(){if(getuid()!=0||geteuid()!=0)throw std::runtime_error("Package changes require guest root: use sudo mnos-convert. Host privileges are unchanged.");require_runtime();}
-void verify_installed(const std::string &name,const std::string &version,const std::string &arch) {
-    const auto result=execute({"/usr/bin/dpkg-query","--show","--showformat=${Status}\x1f${Version}\x1f${Architecture}","--",name+":"+arch},true);
-    if(result.status||result.output!="install ok installed\x1f"+version+"\x1f"+arch)
+void installed_apps(const std::string &name,const std::string &version,const std::string &arch) {
+    const auto installed=query_installed(name+":"+arch);
+    if(installed.version!=version||installed.arch!=arch)
         throw std::runtime_error("APT finished without the requested fully installed version/architecture: "+name+" "+version+" "+arch);
     std::cout<<"Installed: "<<name<<" "<<version<<" "<<arch<<'\n';
+    print_apps(installed.files);
 }
-std::string exact_candidate(const std::string &target) {
-    const auto colon=target.find(':');const auto wanted=target.substr(0,colon);
-    const auto result=execute({"/usr/bin/apt-cache","--no-all-versions","show","--",target},true,1024*1024);
-    if(result.status)throw std::runtime_error("No exact APT candidate for "+target+"; refresh indexes with apt update.");
-    std::string name,version,arch,selected;size_t offset=0;
+Words query_candidates(const Words &targets) {
+    if(targets.empty()||targets.size()>64)throw std::runtime_error("Provide 1..64 package names.");
+    Words argv{"/usr/bin/apt-cache","--no-all-versions","show","--"};argv.insert(argv.end(),targets.begin(),targets.end());
+    // Preserve the former one-MiB limit per requested package, bounded by the
+    // existing 64-target limit. No APT mutation begins unless all resolve.
+    const auto result=execute(argv,true,targets.size()*1024*1024);
+    if(result.status)throw std::runtime_error("No exact APT candidate for one or more targets; refresh indexes with apt update.");
+    std::string name,version,arch;Words selected(targets.size());size_t offset=0;
     auto record=[&] {
-        if(name==wanted) {
-            if((arch!="riscv64"&&arch!="all")||(colon!=std::string::npos&&target.substr(colon+1)=="all"&&arch!="all"))
+        bool version_checked=false;
+        for(size_t i=0;i<targets.size();i++) {
+            const auto colon=targets[i].find(':');
+            if(name!=targets[i].substr(0,colon))continue;
+            if((arch!="riscv64"&&arch!="all")||(colon!=std::string::npos&&targets[i].substr(colon+1)=="all"&&arch!="all"))
                 throw std::runtime_error("APT candidate architecture is not supported: "+arch);
-            if(version.empty()||control(version)||version[0]<'0'||version[0]>'9'||execute({"/usr/bin/dpkg","--validate-version",version},true).status)
+            if(!version_checked&&(version.empty()||control(version)||version[0]<'0'||version[0]>'9'||execute({"/usr/bin/dpkg","--validate-version",version},true).status))
                 throw std::runtime_error("Invalid APT candidate version.");
+            version_checked=true;
             const auto pin=name+":"+arch+"="+version;
-            if(!selected.empty()&&selected!=pin)throw std::runtime_error("APT returned ambiguous exact candidates.");
-            selected=pin;
+            if(!selected[i].empty()&&selected[i]!=pin)throw std::runtime_error("APT returned ambiguous exact candidates.");
+            selected[i]=pin;
         }
         name.clear();version.clear();arch.clear();
     };
@@ -228,20 +254,45 @@ std::string exact_candidate(const std::string &target) {
         offset=end+1;
     }
     record();
-    if(selected.empty())throw std::runtime_error("No exact package named "+wanted+"; APT regex or action selectors are not accepted.");
+    for(size_t i=0;i<targets.size();i++)if(selected[i].empty())
+        throw std::runtime_error("No exact package named "+targets[i]+"; APT regex or action selectors are not accepted.");
     return selected;
+}
+Words exact_candidates(const Words &targets) {
+    Words unique,batch;std::vector<size_t> positions,batched;
+    for(const auto &target:targets) {
+        const auto found=std::find(unique.begin(),unique.end(),target);
+        positions.push_back(size_t(found-unique.begin()));
+        if(found==unique.end())unique.push_back(target);
+    }
+    Words selected(unique.size());
+    for(size_t i=0;i<unique.size();i++) {
+        const auto name=unique[i].substr(0,unique[i].find(':'));
+        bool overlap=false;
+        for(size_t j=0;j<unique.size();j++)if(i!=j&&name==unique[j].substr(0,unique[j].find(':')))overlap=true;
+        // apt-cache does not label records with the originating selector. Keep
+        // overlapping foo/foo:all/foo:riscv64 requests separate so combining
+        // them cannot change which candidate an unqualified name selects.
+        if(overlap)selected[i]=query_candidates({unique[i]}).front();
+        else {batch.push_back(unique[i]);batched.push_back(i);}
+    }
+    if(!batch.empty()) {
+        const auto pins=query_candidates(batch);
+        for(size_t i=0;i<pins.size();i++)selected[batched[i]]=pins[i];
+    }
+    Words pins;for(const auto position:positions)pins.push_back(selected[position]);return pins;
 }
 int apt_install(const Words &packages) {
     if(packages.empty()||packages.size()>64)throw std::runtime_error("Provide 1..64 package names.");
     for(const auto &name:packages)if(!package_target(name))throw std::runtime_error("Use exact Debian package names, optionally :riscv64 or :all; options, URLs and version expressions are not accepted.");
     changes_allowed();Words argv{"/usr/bin/apt-get","--no-remove","install","--"};
-    for(const auto &name:packages)argv.push_back(exact_candidate(name));
+    const auto pins=exact_candidates(packages);argv.insert(argv.end(),pins.begin(),pins.end());
     if(!mnos::confirm_install(argv))return 1;
     const int status=execute(argv).status;if(status)return status;
     for(size_t i=4;i<argv.size();i++) {
         const auto colon=argv[i].find(':'),equal=argv[i].find('=');
         const auto name=argv[i].substr(0,colon),arch=argv[i].substr(colon+1,equal-colon-1),version=argv[i].substr(equal+1);
-        verify_installed(name,version,arch);apps(name+":"+arch);
+        installed_apps(name,version,arch);
     }
     return 0;
 }
@@ -255,8 +306,8 @@ int local_install(const std::string &path) {
     // given to APT. Dependencies and normal APT confirmation remain intact.
     const int status=execute({"/usr/bin/apt-get","--no-remove","install","--",snapshot.path}).status;
     if(status)return status;
-    verify_installed(info.name,info.version,info.arch);
-    return apps(info.name);
+    installed_apps(info.name,info.version,info.arch);
+    return 0;
 }
 void usage() {
     std::cout<<"mnos-convert inspect FILE.deb\n"

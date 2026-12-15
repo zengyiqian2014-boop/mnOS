@@ -29,6 +29,7 @@ jobs:
           name: native-process-validation
           path: |
             native/build/process-*.log
+            native/build/random-validation/*.log
             native/build/exec-x86-boot.log
             native/build/native-demo.iso
             native/build/arm64/arm64-*.log

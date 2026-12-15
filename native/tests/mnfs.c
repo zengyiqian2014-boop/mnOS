@@ -199,6 +199,7 @@ static unsigned metadata_workload(bool cached) {
         expect(&f, "/home/demo/linux-data.img", (uint64_t)n << 17, payload, 128u << 10);
     mnfs_close(&f); free(d.data); free(payload); return reads;
 }
+#include "mnfs_copy.inc"
 int main(void) {
     struct disk d = {.data = calloc(1, BYTES)}; assert(d.data);
     struct mnfs_io device = io(&d); struct mnfs f; struct mnfs_stat st;
@@ -252,6 +253,7 @@ int main(void) {
     crash_tests(false,6); crash_tests(true,6);
     crash_tests(false,2*MNFS_BLOCK+17); crash_tests(true,2*MNFS_BLOCK+17);
     bulk_write(); owner_walk(false); owner_walk(true); space_and_corruption(); checkpoint_recovery();
+    copy_files();copy_failure(false);copy_failure(true);copy_rejection();
     unsigned uncached = metadata_workload(false), cached = metadata_workload(true);
     printf("PASS MNFS: 4 MiB private-disk workload, metadata reads %u -> %u; bounded cache, allocation fallback, eviction, reuse and snapshot/remount verified\n", uncached, cached);
     assert(cached < uncached / 4);
