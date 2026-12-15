@@ -1,0 +1,41 @@
+name: Release security regression
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/*release*.sh'
+      - 'live/keys/mnos-archive.gpg'
+      - 'live/update/**'
+      - 'live/tests/catalog_version.sh'
+permissions:
+  contents: read
+jobs:
+  release-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check workflow syntax and shell scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y apt-utils gnupg gpgv jq shellcheck
+          (
+            cd "$RUNNER_TEMP"
+            curl --proto '=https' -fsSL --retry 3 -o actionlint.tar.gz \
+              https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+            echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check --strict
+            tar -xzf actionlint.tar.gz actionlint
+          )
+          "$RUNNER_TEMP/actionlint" -shellcheck='' .github/workflows/*.yml
+          shellcheck -S warning .github/scripts/*release*.sh \
+            live/update/{archive-index,prepare-repository,verify-repository,verify-debs,verify-runtime-keys,repository,collect-media,record-media,publish-iso,catalog}.sh
+      - name: Test branch, run and reviewer requirements with offline fixtures
+        run: bash .github/scripts/test-release-policy.sh
+      - name: Verify both signed formats with disposable keys
+        run: |
+          bash live/tests/catalog_version.sh
+          bash .github/scripts/test-release-signing.sh

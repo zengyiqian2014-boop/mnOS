@@ -36,7 +36,7 @@ static unsigned long mem_total, mem_available;
 static long uptime_seconds;
 static char kernel[96];
 
-enum { HOME, SYSTEM, HELP, POWER };
+enum { HOME, SYSTEM, HELP, SESSION };
 enum { BG = 0x101820, PANEL = 0x1b2631, LINE = 0x344351,
        INK = 0xe2e8ec, MUTED = 0x96a7b5, ACCENT = 0x72cfba };
 
@@ -122,7 +122,7 @@ static void draw(void) {
     text(width - 110, 25, clock_text, 2, MUTED);
     box(left, 88, 1, height - 150, LINE);
     text(28, 103, "WORKSPACE", 1, MUTED);
-    const char *navigation[] = {"Overview", "System", "Help", "Power"};
+    const char *navigation[] = {"Overview", "System", "Help", "Session"};
     for (int i = 0; i < 4; i++) {
         int y = 140 + i * 52;
         if (page == i) {
@@ -132,16 +132,16 @@ static void draw(void) {
         text(30, y, navigation[i], scale, page == i ? INK : MUTED);
     }
     text(28, height - 104, "LOCAL SESSION", 1, MUTED);
-    text(28, height - 82, "root", scale, ACCENT);
+    text(28, height - 82, "user", scale, ACCENT);
     box(0, height - 40, width, 1, LINE);
-    text(24, height - 24, "T Terminal   S System   H Help   P Power", 1, MUTED);
+    text(24, height - 24, "T Terminal   S System   H Help   P Session", 1, MUTED);
     text(width - 136, height - 24, "Esc Back / Exit", 1, MUTED);
 
     if (page == HOME) {
         text(content, 106, "Your workspace", scale + 1, INK);
         text(content, 148, "A small system. Ready to work.", scale, MUTED);
-        const char *titles[] = {"Terminal", "System", "Help", "Power"};
-        const char *subtitles[] = {"Open a shell", "Memory and uptime", "Commands and keys", "Shut down or reboot"};
+        const char *titles[] = {"Terminal", "System", "Help", "Session"};
+        const char *subtitles[] = {"Open a shell", "Memory and uptime", "Commands and keys", "Close the desktop"};
         const char *icons[] = {">_", "||", "?", "O"};
         int cw = (available - 20) / 2;
         int ch = (height - 278) / 2;
@@ -176,7 +176,7 @@ static void draw(void) {
             "Click a card, or use Tab and Enter.",
             "T opens the terminal. Type exit to return.",
             "S shows live memory usage and uptime.",
-            "Esc returns here, then exits to the console.",
+            "Esc goes back. Esc again closes the desktop.",
             "",
             "Terminal commands",
             "  ls       list files       vi       edit a file",
@@ -188,13 +188,13 @@ static void draw(void) {
         for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
             text(content, 170 + (int)i * 24, lines[i], 1, i == 5 ? ACCENT : MUTED);
     } else {
-        text(content, 106, "End this session?", scale + 1, INK);
-        text(content, 168, "Unsaved files in RAM will be lost.", scale, MUTED);
+        text(content, 106, "Close the desktop?", scale + 1, INK);
+        text(content, 168, "Files stay in RAM until power off.", scale, MUTED);
         cards[0] = (struct rect){content, 240, available, 56};
         cards[1] = (struct rect){content, 314, available, 56};
         for (int i = 0; i < 2; i++) {
             box(cards[i].x, cards[i].y, cards[i].w, cards[i].h, PANEL);
-            text(content + 20, cards[i].y + 20, i ? "R  Restart" : "Y  Shut down", scale, INK);
+            text(content + 20, cards[i].y + 20, i ? "N  Stay" : "Y  Close desktop", scale, INK);
         }
         text(content, 402, "Esc cancels", scale, ACCENT);
     }
@@ -210,7 +210,18 @@ static void restore(void) {
 static void terminal(void) {
     restore();
     const char message[] = "\033[2J\033[HmnOS terminal. Type exit to return to the desktop.\r\n";
-    (void)write(tty, message, sizeof(message) - 1);
+    for (size_t sent = 0; sent < sizeof(message) - 1;) {
+        if (!running) return;
+        ssize_t n = write(tty, message + sent, sizeof(message) - 1 - sent);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            /* A lost console must not inherit a new interactive shell. */
+            running = 0;
+            return;
+        }
+        sent += (size_t)n;
+    }
+    if (!running) return;
     pid_t child = fork();
     if (child == 0) {
         signal(SIGINT, SIG_DFL);
@@ -233,17 +244,10 @@ static void action(int which) {
     if (which == 0) terminal();
     else page = which;
 }
-static void power(int reboot) {
-    restore();
-    execl(reboot ? "/sbin/reboot" : "/sbin/poweroff",
-          reboot ? "reboot" : "poweroff", "-f", (char *)NULL);
-    perror("power action");
-    running = 0;
-}
 static void key(unsigned char c) {
-    if (page == POWER) {
-        if (c == 'y' || c == 'Y') power(0);
-        else if (c == 'r' || c == 'R') power(1);
+    if (page == SESSION) {
+        if (c == 'y' || c == 'Y') running = 0;
+        else if (c == 'n' || c == 'N') page = HOME;
     }
     if (c == 27 || c == 'q') {
         if (page != HOME) page = HOME;
@@ -251,7 +255,7 @@ static void key(unsigned char c) {
     } else if (c == 't' || c == 'T') terminal();
     else if (c == 's' || c == 'S') page = SYSTEM;
     else if (c == 'h' || c == 'H') page = HELP;
-    else if (c == 'p' || c == 'P') page = POWER;
+    else if (c == 'p' || c == 'P') page = SESSION;
     else if (page == HOME && c == '\t') selected = (selected + 1) % 4;
     else if (page == HOME && (c == '\r' || c == '\n')) action(selected);
 }
@@ -263,8 +267,9 @@ static void click(void) {
     }
     if (page == HOME) {
         for (int i = 0; i < 4; i++) if (inside(cards[i], mx, my)) { action(i); return; }
-    } else if (page == POWER) {
-        for (int i = 0; i < 2; i++) if (inside(cards[i], mx, my)) { power(i); return; }
+    } else if (page == SESSION) {
+        if (inside(cards[0], mx, my)) running = 0;
+        else if (inside(cards[1], mx, my)) page = HOME;
     }
 }
 static int framebuffer_ok(void) {
@@ -283,6 +288,10 @@ static int framebuffer_ok(void) {
     return var.red.length && var.green.length && var.blue.length;
 }
 int main(void) {
+    if (getuid() != 1000 || geteuid() != 1000) {
+        fputs("desktop: sign in as user first\n", stderr);
+        return 1;
+    }
     int device = open("/dev/fb0", O_RDWR | O_CLOEXEC);
     if (device < 0) { perror("desktop: /dev/fb0"); return 1; }
     if (ioctl(device, FBIOGET_VSCREENINFO, &var) || ioctl(device, FBIOGET_FSCREENINFO, &fix) ||

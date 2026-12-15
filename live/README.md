@@ -167,12 +167,12 @@ optional accelerated host path has not been validated in the headless build
 environment. The x86 native entry uses the boot framebuffer/DISPI 2D interface;
 the ARM native entry requires GOP or its serial console.
 The x86_64 ISOs have BIOS and UEFI paths; ARM64 uses UEFI. All have an appended
-EFI partition for USB booting on suitable firmware. The Linux signed EFI chain
-uses Debian shim/GRUB/kernel, not mnOS-owned keys.
-The unsigned **native kernel requires Secure Boot to be off**. The Linux
-installation environment is the default ISO entry; select the experimental
-native entry to explore its UI and isolation tests. Installed systems on both
-architectures retain the original kernel entry, with Linux first.
+EFI partition for USB booting on suitable firmware. Ordinary installation
+media and the standalone native kernel require **Secure Boot off**. An
+administrator can [seal a Linux installer for UEFI Secure Boot](secure-media/README.md)
+using an independently trusted certificate. The sealed installer has one entry
+and verifies its live filesystem before mounting it. The optional combined
+edition retains an experimental native menu entry with Linux first.
 See [HARDWARE.md](HARDWARE.md) before using an SBC.
 
 To use an ISO on a physical PC, write it to a spare USB drive with an image

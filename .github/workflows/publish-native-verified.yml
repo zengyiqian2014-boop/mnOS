@@ -9,10 +9,17 @@ on:
         description: Existing draft release targeting the tested commit
         required: true
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
+  policy:
+    uses: ./.github/workflows/release-policy.yml
   publish:
+    needs: policy
+    environment: mnos-release
+    permissions:
+      actions: read
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

@@ -7,6 +7,19 @@
 #include <assert.h>
 
 int main(void) {
+    tty = -1;
+    running = 1;
+    terminal();
+    assert(!running); /* A disconnected console closes the session. */
+    page = HOME;
+    running = 1;
+    key('p');
+    assert(page == SESSION);
+    key('n');
+    assert(page == HOME && running);
+    key('p');
+    key('y');
+    assert(!running);
     var = (struct fb_var_screeninfo){.xres = 640, .yres = 480,
         .xres_virtual = 648, .yres_virtual = 482, .xoffset = 8, .yoffset = 2,
         .bits_per_pixel = 32, .red = {16, 8, 0}, .green = {8, 8, 0}, .blue = {0, 8, 0}};

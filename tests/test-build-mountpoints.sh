@@ -9,6 +9,10 @@ GEN_INIT_CPIO=${GEN_INIT_CPIO:-${KERNEL_SRC:-$HOME/kernel/linux-6.13.3}/usr/gen_
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/rootfs/boot" "$WORK/tools" "$WORK/unpack"
+for name in bin etc lib lib64 opt sbin usr tools; do mkdir "$WORK/rootfs/$name"; done
+cp "$ROOT/init" "$WORK/rootfs/init"
+cp "$ROOT/etc/shadow" "$WORK/rootfs/etc/"
+cp "$ROOT/tools/legacy-enroll.c" "$WORK/rootfs/tools/"
 cp "$ROOT/build.sh" "$WORK/rootfs/build.sh"
 printf 'test kernel\n' > "$WORK/rootfs/boot/bzImage"
 # ISO generation is unrelated to this check; use the real archive tools.

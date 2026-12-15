@@ -13,3 +13,7 @@ case "${1:-}" in
     ;;
   *) exit 2 ;;
 esac
+# Both the Docker rootfs and the ISO packer reset the overlay to 0644.
+# Restore the complete installer before the environment check in configure.sh.
+cd /usr/lib/mnos
+chmod 755 installer start-installer install-system installer-session account-preflight verify-install-media

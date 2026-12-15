@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Recheck the verified copy before any destructive installation operation.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+medium=/run/live/medium
+manifest=/run/live/mnos-sealed.sha256
+die() { echo "Installer media check failed ($1)." >&2; exit 1; }
+cd "$medium/live" || die missing
+for file in filesystem.squashfs filesystem.sha256; do
+    [ -s "$file" ] && [ -f "$file" ] && [ ! -L "$file" ] || die file
+done
+case " $(cat /proc/cmdline) " in
+    *' mnos.sealed=1 '*)
+        [ -f "$manifest" ] && [ ! -L "$manifest" ] || die manifest
+        grep -q ' /run/live/medium tmpfs ro,' /proc/mounts || die readonly
+        cmp -s "$manifest" filesystem.sha256 || die manifest
+        sha256sum -c "$manifest" || die digest
+        ;;
+    *)
+        # Ordinary BIOS/UEFI images detect damage only. Never present a
+        # media-supplied checksum as authentication on a Secure Boot path.
+        [ ! -e "$manifest" ] || die mode
+        state=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        if [ -e "$state" ]; then
+            [ "$(od -An -tu1 -j4 -N1 "$state" | tr -d ' \n')" = 0 ] || die unsigned
+        fi
+        set -- filesystem.squashfs
+        if [ -e zz-installer-display.squashfs ]; then
+            [ -f zz-installer-display.squashfs ] && [ ! -L zz-installer-display.squashfs ] || die overlay
+            set -- "$@" zz-installer-display.squashfs
+        fi
+        # Compute the expected list instead of following paths from media.
+        computed=$(sha256sum "$@") || die digest
+        printf '%s\n' "$computed" | cmp -s - filesystem.sha256 || die digest
+        ;;
+esac

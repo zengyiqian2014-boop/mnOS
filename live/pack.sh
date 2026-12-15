@@ -5,10 +5,10 @@ set -euo pipefail
 test -f /.dockerenv || exit 1
 case "${PROFILE:?}" in installer|qemu|hardware) ;; *) exit 2 ;; esac
 case "${ARCH:-amd64}" in
-    amd64) ARCH=amd64; EFI=x86_64-efi; EFI_SUFFIX=x64; BCJ=(-Xbcj x86); CONSOLE=ttyS0 ;;
+    amd64) ARCH=amd64; EFI=x86_64-efi; BCJ=(-Xbcj x86); CONSOLE=ttyS0 ;;
     # The packaged squashfs tools do not offer an ARM64 BCJ encoder. ARM32
     # BCJ is NOT interchangeable: the ARM64 kernel disables that decoder.
-    arm64) EFI=arm64-efi; EFI_SUFFIX=aa64; BCJ=(); CONSOLE=ttyAMA0 ;;
+    arm64) EFI=arm64-efi; BCJ=(); CONSOLE=ttyAMA0 ;;
     *) exit 2 ;;
 esac
 mkdir -p /work/root /work/iso/{live,boot/grub/i386-pc}
@@ -26,8 +26,6 @@ done < <(cd /source/overlay && find . -type f -print0)
 chmod 755 "$ROOT/usr/lib/mnos/first-boot" "$ROOT/usr/lib/mnos/wallpaper" \
     "$ROOT/usr/bin/mnos-center" "$ROOT/usr/bin/mnos-security-check" "$ROOT/usr/bin/mnos-help" \
     "$ROOT/usr/bin/mnos-net" "$ROOT/usr/sbin/mnos-network-policy" "$ROOT/usr/bin/mnos-tools"
-chmod 755 "$ROOT/usr/lib/mnos/installer" "$ROOT/usr/lib/mnos/start-installer" "$ROOT/usr/lib/mnos/install-system" "$ROOT/usr/lib/mnos/installer-session"
-chmod 755 "$ROOT/usr/lib/mnos/account-preflight"
 chroot "$ROOT" /bin/sh /usr/lib/mnos/apply-flavor "${FLAVOR:-full}"
 if [ -f "$ROOT/usr/share/applications/com.microsoft.VSCode.desktop" ]; then
     sed -i 's/value="code.desktop"/value="com.microsoft.VSCode.desktop"/' "$ROOT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
@@ -92,9 +90,8 @@ mksquashfs "$ROOT" "$ISO/live/filesystem.squashfs" -noappend -comp xz \
     "${BCJ[@]}" -b 1M -processors 4 -no-progress
 (cd "$ISO/live" && sha256sum filesystem.squashfs > filesystem.sha256)
 cp /usr/share/grub/unicode.pf2 "$ISO/boot/grub/unicode.pf2"
-# Debian's signed EFI core does not embed the Multiboot2 loader. Keep modules
-# from the SAME rootfs package version available when Secure Boot is off.
-cp -a "$ROOT/usr/lib/grub/$EFI" "$ISO/boot/grub/"
+# Use the same unsigned builder modules as the standalone EFI loader.
+cp -a "/usr/lib/grub/$EFI" "$ISO/boot/grub/"
 cat > "$ISO/boot/grub/grub.cfg" <<EOF
 set default=0
 set timeout=10
@@ -151,23 +148,9 @@ grub-mkimage -O i386-pc -o /work/core.img -p /boot/grub -c /work/early.cfg \
 cat /usr/lib/grub/i386-pc/cdboot.img /work/core.img > "$ISO/boot/grub/i386-pc/eltorito.img"
 fi
 
-# Debian's Microsoft-signed shim -> Debian-signed GRUB -> Debian-signed kernel.
-# This is a standard signed chain, not a custom signing key or shim bypass.
-truncate -s 16M /work/efi.img
-mkfs.vfat /work/efi.img
-mmd -i /work/efi.img ::/EFI ::/EFI/BOOT ::/EFI/debian
-mcopy -i /work/efi.img "$ROOT/usr/lib/shim/shim$EFI_SUFFIX.efi.signed" "::/EFI/BOOT/BOOT${EFI_SUFFIX^^}.EFI"
-mcopy -i /work/efi.img "$ROOT/usr/lib/grub/$EFI-signed/grub$EFI_SUFFIX.efi.signed" "::/EFI/BOOT/grub$EFI_SUFFIX.efi"
-if [ -f "$ROOT/usr/lib/shim/mm$EFI_SUFFIX.efi" ]; then
-    mcopy -i /work/efi.img "$ROOT/usr/lib/shim/mm$EFI_SUFFIX.efi" "::/EFI/BOOT/mm$EFI_SUFFIX.efi"
-fi
-mcopy -i /work/efi.img /work/early.cfg ::/EFI/BOOT/grub.cfg
-mcopy -i /work/efi.img /work/early.cfg ::/EFI/debian/grub.cfg
-# Optical boot can leave GRUB's root on the ISO rather than its appended ESP.
-# Signed GRUB must find the same configuration through either device path.
-mkdir -p "$ISO/EFI/BOOT" "$ISO/EFI/debian"
-cp /work/early.cfg "$ISO/EFI/BOOT/grub.cfg"
-cp /work/early.cfg "$ISO/EFI/debian/grub.cfg"
+# Standard media requires Secure Boot off. An offline signer can build the
+# verified UEFI variant with secure-media/seal.sh after independent approval.
+bash /source/secure-media/ordinary-efi.sh "$ARCH" "$ISO" /work/efi.img /work/early.cfg
 
 name="mnOS-2.0-preview-$PROFILE-$ARCH"
 if [ "${FLAVOR:-full}" = lite ]; then name="mnOS-2.0-preview-$PROFILE-lite-$ARCH"; fi

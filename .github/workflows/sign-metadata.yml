@@ -1,0 +1,102 @@
+name: Sign approved archive metadata
+on:
+  workflow_call:
+    inputs:
+      kind:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  policy:
+    uses: ./.github/workflows/release-policy.yml
+    with:
+      signing: true
+  sign:
+    needs: policy
+    if: >-
+      github.repository == 'zengyiqian2014-boop/mnOS' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && (github.event_name == 'push' || github.event_name == 'workflow_run')
+    environment: mnos-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      # No source checkout, package extraction or caller-supplied commands.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: request-${{ inputs.kind }}
+          path: unsigned
+          digest-mismatch: error
+      - name: Verify attested bytes from the exact producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ inputs.kind }}
+          EXPECTED_PRIMARY: ${{ vars.MNOS_ARCHIVE_FINGERPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$KIND:$GITHUB_EVENT_NAME" in
+            apt:push) producer=resources.yml; file=Release ;;
+            catalog:push|catalog:workflow_run) producer=catalog.yml; file=catalog.json ;;
+            *) exit 1 ;;
+          esac
+          expected="$GITHUB_REPOSITORY/.github/workflows/$producer"
+          [[ $GITHUB_WORKFLOW_REF == "$expected@refs/heads/main" ]]
+          [[ $(find unsigned -mindepth 1 -printf x) == x ]]
+          [[ -s unsigned/$file && -f unsigned/$file && ! -L unsigned/$file ]]
+          [[ $(stat -c %s "unsigned/$file") -le 8388608 ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha) == "$GITHUB_SHA" ]]
+          gh attestation verify "unsigned/$file" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$expected" --source-ref refs/heads/main \
+            --source-digest "$GITHUB_SHA" --signer-digest "$GITHUB_SHA" \
+            --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
+          # Require a single, matching client trust root before the secret step.
+          gh api "repos/$GITHUB_REPOSITORY/contents/live/keys/mnos-archive.gpg?ref=$GITHUB_SHA" \
+            --jq .content | base64 --decode > "$RUNNER_TEMP/client.gpg"
+          public=$(gpg --no-options --batch --with-colons --show-keys "$RUNNER_TEMP/client.gpg" |
+            awk -F: '$1=="pub" {next_primary=1} next_primary && $1=="fpr" {print $10; next_primary=0}')
+          [[ $EXPECTED_PRIMARY =~ ^[A-F0-9]{40}$ && $public == "$EXPECTED_PRIMARY" ]]
+          sha256sum "unsigned/$file" > "$RUNNER_TEMP/verified-metadata"
+      - name: Sign the verified metadata in an ephemeral keyring
+        env:
+          # Environment-only, rotated key. Never configure this at repository scope.
+          PRIVATE_SIGNING_MATERIAL: ${{ secrets.MNOS_ARCHIVE_KEY_V2 }}
+          EXPECTED_PRIMARY: ${{ vars.MNOS_ARCHIVE_FINGERPRINT }}
+          KIND: ${{ inputs.kind }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          material=${PRIVATE_SIGNING_MATERIAL:?missing environment key}
+          unset PRIVATE_SIGNING_MATERIAL
+          [[ $EXPECTED_PRIMARY =~ ^[A-F0-9]{40}$ ]]
+          [[ $EXPECTED_PRIMARY != 117234CA3D793137BE651EC6D2F2944324FA4E65 ]]
+          sha256sum -c --strict "$RUNNER_TEMP/verified-metadata"
+          GNUPGHOME=$(mktemp -d /dev/shm/mnos-gpg.XXXXXXXX)
+          export GNUPGHOME
+          trap 'unset material; gpgconf --kill gpg-agent || true; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s\n' "$material" | gpg --no-options --batch --quiet --import
+          unset material
+          primary=$(gpg --no-options --batch --with-colons --list-secret-keys |
+            awk -F: '$1=="sec" {next_primary=1} next_primary && $1=="fpr" {print $10; next_primary=0}')
+          [[ $primary == "$EXPECTED_PRIMARY" ]]
+          mkdir signed
+          signer=(gpg --no-options --batch --local-user "$primary" --digest-algo SHA256)
+          case "$KIND" in
+            apt)
+              "${signer[@]}" --clearsign --output signed/InRelease unsigned/Release
+              "${signer[@]}" --detach-sign --output signed/Release.gpg unsigned/Release ;;
+            catalog)
+              "${signer[@]}" --clearsign --output signed/catalog.json.asc unsigned/catalog.json ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures-${{ inputs.kind }}
+          path: signed/*
+          retention-days: 7
+          if-no-files-found: error

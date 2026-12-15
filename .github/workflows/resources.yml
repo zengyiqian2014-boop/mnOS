@@ -6,11 +6,20 @@ on:
     paths: ['.github/runtime-release-request.json']
 permissions:
   contents: read
+  actions: read
+  attestations: read
 concurrency:
   group: mnos-update-resources
   cancel-in-progress: false
 jobs:
+  policy:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/release-policy.yml
+    with:
+      signing: true
   packages:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +31,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Check the requested runtime version
         if: github.event_name == 'push'
         run: test "$(jq -er '.version | strings' .github/runtime-release-request.json)" = "$(cat live/VERSION)"
@@ -43,80 +55,126 @@ jobs:
             make -C src OUT=/tmp/build DESTDIR=/tmp/compiled install
             bash update/build-packages.sh "$(cat VERSION)" /tmp/compiled /out'
           sudo chown -R "$(id -u):$(id -g)" resources
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ matrix.arch }}
           path: resources/*.deb
+          if-no-files-found: error
           retention-days: 30
-  publish:
-    needs: packages
+  attest:
+    needs: [policy, packages]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 8
     permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-*
-          merge-multiple: true
-          path: resources
-      - name: Sign tested resources and retain previous package versions
+          path: incoming
+          digest-mismatch: error
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: incoming/packages-*/*.deb
+  prepare:
+    needs: [policy, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: incoming
+          digest-mismatch: error
+      - name: Validate package provenance and every retained digest
         env:
-          MNOS_APT_SIGNING_KEY: ${{ secrets.MNOS_APT_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          test -n "$MNOS_APT_SIGNING_KEY"
           sudo apt-get update
           sudo apt-get install -y apt-utils
-          export GNUPGHOME="$RUNNER_TEMP/mnos-signing"
-          install -d -m700 "$GNUPGHOME"
-          printf '%s' "$MNOS_APT_SIGNING_KEY" | gpg --batch --import
-          unset MNOS_APT_SIGNING_KEY
-          key=$(gpg --show-keys --with-colons live/keys/mnos-archive.gpg | awk -F: '$1=="fpr" {print $10;exit}')
-          # GitHub rewrites '~' in uploaded asset names to '.'. Normalize BEFORE
-          # building Packages so APT's signed Filename points at the actual URL.
-          for file in resources/*.deb; do
-            safe=${file//\~/.}
-            if [ "$safe" != "$file" ]; then mv "$file" "$safe"; fi
-          done
-          if gh release view updates-stable >/dev/null 2>&1; then
-            mkdir retained
-            gh release download updates-stable --pattern '*.deb' --dir retained
-            for file in retained/*.deb; do
-              if [ -f "resources/${file##*/}" ]; then
-                cmp "$file" "resources/${file##*/}" || { echo 'Refusing to replace an existing version. Bump live/VERSION.' >&2; exit 1; }
-              else cp "$file" resources/; fi
-            done
-          fi
-          bash live/update/repository.sh resources "$key"
-          gpgv --keyring "$PWD/live/keys/mnos-archive.gpg" resources/InRelease
+          bash live/update/prepare-repository.sh
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: resources/Release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: request-apt
+          path: resources/Release
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared-archive
+          path: resources/*
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    needs: [policy, prepare]
+    uses: ./.github/workflows/sign-metadata.yml
+    with:
+      kind: apt
+  publish:
+    needs: [policy, sign]
+    environment: mnos-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepared-archive
+          path: resources
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures-apt
+          path: resources
+          digest-mismatch: error
+      - name: Check the signed index with the client public key
+        run: |
+          bash live/update/verify-repository.sh resources
           version=$(cat live/VERSION)
-          git archive --format=tar.gz -o "resources/mnos-source-${version//\~/.}.tar.gz" HEAD
-          printf '%s\n' "$GITHUB_SHA" > resources/SOURCE_COMMIT.txt
+          source="mnos-source-${version//\~/.}.tar.gz"
+          git archive --format=tar.gz -o "$RUNNER_TEMP/$source" HEAD
+          echo "ARCHIVE_NAME=$source" >> "$GITHUB_ENV"
       - name: Publish packages before signed repository metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if ! gh release view updates-stable >/dev/null 2>&1; then
-            gh release create updates-stable --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title 'mnOS signed update resources' --notes-file live/update/RELEASE.md
-          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
           # Packages are immutable; the signed index is replaced last. A client
           # crossing this transition fails hash verification and retries later.
-          gh release view updates-stable --json assets --jq '.assets[].name' > /tmp/existing-assets
+          gh release view updates-stable --json assets > "$RUNNER_TEMP/existing.json"
           for file in resources/*.deb; do
-            if ! grep -Fxq "${file##*/}" /tmp/existing-assets; then gh release upload updates-stable "$file"; fi
+            name=${file##*/}
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if jq -e --arg name "$name" 'any(.assets[]; .name==$name)' "$RUNNER_TEMP/existing.json" >/dev/null; then
+              jq -e --arg name "$name" --arg digest "$digest" 'any(.assets[]; .name==$name and .digest==$digest)' "$RUNNER_TEMP/existing.json" >/dev/null
+            else
+              gh release upload updates-stable "$file"
+            fi
           done
-          for file in resources/*.tar.gz resources/SOURCE_COMMIT.txt resources/SHA256SUMS resources/Packages resources/Packages.gz resources/Release resources/Release.gpg resources/InRelease; do
+          for file in "$RUNNER_TEMP/$ARCHIVE_NAME" resources/SOURCE_COMMIT.txt resources/SHA256SUMS resources/Packages resources/Packages.gz resources/Release resources/Release.gpg resources/InRelease; do
             gh release upload updates-stable "$file" --clobber
           done
           gh release edit updates-stable --notes-file live/update/RELEASE.md
-      - name: Publish unified signed Raw resource catalog
-        run: |
-          set -euo pipefail
-          export GNUPGHOME="$RUNNER_TEMP/mnos-signing"
-          key=$(gpg --show-keys --with-colons live/keys/mnos-archive.gpg | awk -F: '$1=="fpr" {print $10;exit}')
-          bash live/update/catalog.sh "$key" "$(cat live/VERSION)"

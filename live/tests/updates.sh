@@ -35,6 +35,10 @@ Maintainer: disposable-test <test@example.invalid>
 Description: Disposable update test fixture
 EOF
     if [ -n "$depends" ]; then printf 'Depends: %s\n' "$depends" >> "$dir/DEBIAN/control"; fi
+    if [[ $package = mnos-runtime ]]; then
+        mkdir -p "$dir/usr/share/keyrings"
+        gpg --batch --export "$key" > "$dir/usr/share/keyrings/mnos-archive.gpg"
+    fi
     printf '%s\n' "$version" > "$dir/usr/share/mnos/test/$package"
     dpkg-deb --root-owner-group --build "$dir" "/tmp/update-repo/${package}_${version}_all.deb" >/dev/null
 }
@@ -164,3 +168,36 @@ if /tmp/mnos update >/tmp/update-catalog-signature.log 2>&1; then exit 1; fi
 grep -q 'Resource index signature failed' /tmp/update-catalog-signature.log
 test "$(cat /usr/share/mnos/test/mnos-runtime)" = 2.0
 echo 'PASS updates: signed Raw catalog, package listing, real APT updates/rollback; --without selection and dependency exclusion; uninstall, case-insensitive compiler aliases and dependency-removal protection; tampered metadata/payload rejected'
+
+# Reproduce an administrator-approved trust-root change in a real apt/dpkg
+# database. An older package must not be able to replace the new public key.
+client=/usr/share/keyrings/mnos-archive.gpg
+gpg --batch --export "$key" > /tmp/former.gpg
+cmp "$client" /tmp/former.gpg
+mv /tmp/update-repo /tmp/retired-repo
+mkdir /tmp/update-repo
+gpg --batch --passphrase '' --quick-generate-key 'New test root <rotation@example.invalid>' ed25519 sign 1d >/dev/null 2>&1
+key=$(gpg --with-colons --list-keys rotation@example.invalid 2>/dev/null | awk -F: '$1=="fpr"{print $10}')
+gpg --batch --export "$key" > /tmp/current.gpg
+if cmp -s /tmp/former.gpg /tmp/current.gpg; then exit 1; fi
+for generation in 4.0 5.0; do
+    fixture mnos-runtime "$generation"
+    fixture mnos-auth "$generation" "mnos-runtime (= $generation)"
+    fixture mnos-full "$generation" "mnos-runtime (= $generation), mnos-auth (= $generation)"
+done
+sign
+if /tmp/mnos update >/tmp/rotation-untrusted.log 2>&1; then exit 1; fi
+grep -q 'Resource index signature failed' /tmp/rotation-untrusted.log
+cmp "$client" /tmp/former.gpg
+install -m644 /tmp/current.gpg "$client"
+printf 'Y\n' | /tmp/mnos update >/tmp/rotation-new.log 2>&1
+if printf 'Y\n' | /tmp/mnos rollback 2.0 >/tmp/rotation-old.log 2>&1; then exit 1; fi
+for package in mnos-runtime mnos-auth mnos-full; do test "$(cat "/usr/share/mnos/test/$package")" = 5.0; done
+cmp "$client" /tmp/current.gpg
+printf 'Y\n' | /tmp/mnos rollback 4.0 >/tmp/rotation-valid.log 2>&1
+for package in mnos-runtime mnos-auth mnos-full; do test "$(cat "/usr/share/mnos/test/$package")" = 4.0; done
+cmp "$client" /tmp/current.gpg
+printf 'Y\n' | /tmp/mnos update >/tmp/rotation-reinstall.log 2>&1
+test "$(cat /usr/share/mnos/test/mnos-runtime)" = 5.0
+cmp "$client" /tmp/current.gpg
+echo 'PASS signing rotation with actual APT and dpkg, refusal before trust bootstrap, old rollback denied, same-key rollback and upgrade preserved'

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Privileged broker only: never loads GTK, camera drivers or inference models.
 #include "face-record.hpp"
+#include "face-route.h"
 #include <security/pam_appl.h>
 #include <algorithm>
 #include <cstdio>
@@ -89,20 +90,21 @@ static bool live_session() {
     FILE *f=fopen("/proc/cmdline","re");if(!f)return true;
     char word[256];bool live=false;while(fscanf(f,"%255s",word)==1)if(!strcmp(word,"boot=live"))live=true;fclose(f);return live;
 }
-static int cookie_file(const char *display,uid_t target,uid_t worker) {
-    // Only local X11 displays. Never connect a privileged camera process to a
-    // caller-supplied network display or read an arbitrary XAUTHORITY path.
-    size_t length=strlen(display);if(length<2||length>6||display[0]!=':')return -1;
-    for(size_t i=1;i<length;++i)if(display[i]<'0'||display[i]>'9')return -1;
-    char path[128];snprintf(path,sizeof path,"/run/lightdm/root/%s",display);
-    Fd root(open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC));int source=root.n;
-    Fd user;
-    if(!trusted(source,0)) {
+static int cookie_file(const char *display,uid_t target,uid_t worker,bool pam) {
+    // Keep the greeter's and the account's X11 authority strictly separate.
+    std::string path;
+    if(pam) {
+        ucred peer{};socklen_t bytes=sizeof peer;
+        if(getuid()||getsockopt(0,SOL_SOCKET,SO_PEERCRED,&peer,&bytes)||bytes!=sizeof peer||
+           peer.uid!=0||peer.pid!=getppid()||!face_lightdm_process(peer.pid))return -1;
+        path="/run/lightdm/root/";path+=display;
+    } else {
         auto *pw=getpwuid(target);if(!pw)return -1;
-        std::string home=pw->pw_dir;home+="/.Xauthority";
-        user.n=open(home.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);source=user.n;
-        if(!trusted(source,target))return -1;
+        path=pw->pw_dir;path+="/.Xauthority";
     }
+    Fd file(open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC));
+    int source=file.n;
+    if(!trusted(source,pam?0:target))return -1;
     struct stat st{};if(fstat(source,&st)||st.st_size<=0||st.st_size>16384)return -1;
     Fd output(memfd_create("mnos-camera-display",MFD_CLOEXEC|MFD_ALLOW_SEALING));if(output.n<0)return -1;
     char bytes[4096];bool ok=true;off_t remaining=st.st_size;
@@ -111,11 +113,18 @@ static int cookie_file(const char *display,uid_t target,uid_t worker) {
     if(!ok||fchown(output.n,worker,static_cast<gid_t>(-1))||fchmod(output.n,0400)||fcntl(output.n,F_ADD_SEALS,F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)<0)return -1;
     int fd=output.n;output.n=-1;return fd;
 }
-static bool camera(uid_t target,bool enroll,const char *display,bool chinese,float *reference) {
+static bool camera(uid_t target,unsigned operation,const char *display,bool chinese,float *reference,bool pam) {
+    bool enroll=operation==LOGIN_ENROLL;
+    if(pam&&operation!=LOGIN_VERIFY)return false;
+    face_camera_request request{};
+    request.magic=FACE_MAGIC;
+    auto &context=request.context;
+    context.uid=target;context.operation=operation;context.greeter=pam;
+    if(!face_display_name(display,context.display))return false;
+    display=context.display;
     auto *pw=getpwnam("login-camera");if(!pw||!pw->pw_uid)return false;uid_t uid=pw->pw_uid;gid_t gid=pw->pw_gid;
     auto *video=getgrnam("video");if(!video)return false;gid_t video_gid=video->gr_gid;
-    std::string local=display; if(local.size()>2&&local.substr(local.size()-2)==".0")local.resize(local.size()-2);display=local.c_str();
-    Fd cookie(cookie_file(display,target,uid));if(cookie.n<0)return false;
+    Fd cookie(cookie_file(display,target,uid,pam));if(cookie.n<0)return false;
     int pair[2];if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair))return false;
     pid_t child=fork();
     if(!child) {
@@ -130,10 +139,14 @@ static bool camera(uid_t target,bool enroll,const char *display,bool chinese,flo
     }
     close(pair[1]);Fd channel(pair[0]);if(child<0)return false;
     timeval timeout{115,0};bool ok=!setsockopt(channel.n,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout)&&!setsockopt(channel.n,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
-    face_camera_request request{};request.magic=FACE_MAGIC;request.enroll=enroll?1:0;if(!enroll)memcpy(request.reference,reference,512);
+    ok=ok&&face_auth::random_bytes(context.nonce,sizeof context.nonce);
+    if(!enroll)memcpy(request.reference,reference,512);
     face_camera_response response{};ok=ok&&!login_write(channel.n,&request,sizeof request)&&!login_read(channel.n,&response,sizeof response);
     shutdown(channel.n,SHUT_RDWR);int status=-1;if(!ok)kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR){}
-    ok=ok&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&response.magic==FACE_MAGIC&&response.success==1;
+    ok=ok&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&response.magic==FACE_MAGIC&&response.success==1&&
+        crypto_verify32(response.context.nonce,context.nonce)==0&&response.context.uid==context.uid&&
+        response.context.operation==context.operation&&response.context.greeter==context.greeter&&
+        !memcmp(response.context.display,context.display,sizeof context.display);
     if(ok&&enroll){ok=face_auth::valid(response.reference);if(ok)memcpy(reference,response.reference,512);}
     auth_wipe(&request,sizeof request);auth_wipe(&response,sizeof response);return ok;
 }
@@ -157,7 +170,7 @@ static unsigned serve(uid_t uid,bool pam,bool chinese,face_response &response) {
     if(q.operation==LOGIN_STATUS)return loaded?LOGIN_ABSENT:LOGIN_OK;
     if(q.operation==LOGIN_ENROLL) {
         if(!loaded)return LOGIN_DENIED;record.uid=uid;
-        if(!face_auth::random_bytes(record.salt.data(),16)||!camera(uid,true,q.display,chinese,secret.reference))return LOGIN_ERROR;
+        if(!face_auth::random_bytes(record.salt.data(),16)||!camera(uid,q.operation,q.display,chinese,secret.reference,pam))return LOGIN_ERROR;
         face_auth::derive(secret.password,record.salt.data(),secret.key);
         if(!face_auth::seal(record,secret.key,secret.reference))return LOGIN_ERROR;
         for(unsigned i=0;i<8;++i){uint8_t bytes[16];if(!face_auth::random_bytes(bytes,16))return LOGIN_ERROR;for(unsigned j=0;j<16;++j)snprintf(response.recovery[i]+j*2,3,"%02x",bytes[j]);auth_wipe(bytes,16);factor_recovery_hash(response.recovery[i],record.salt.data(),record.recovery[i].data());}
@@ -170,7 +183,7 @@ static unsigned serve(uid_t uid,bool pam,bool chinese,face_response &response) {
     auto now=static_cast<uint64_t>(time(nullptr));if(now<record.retry_after&&!q.recovery_bytes)return LOGIN_RETRY;
     face_auth::derive(secret.password,record.salt.data(),secret.key);
     bool accepted=face_auth::open(record,secret.key,secret.reference);
-    accepted=accepted&&(q.recovery_bytes?face_auth::recovery(record,secret.recovery):camera(uid,false,q.display,chinese,secret.reference));
+    accepted=accepted&&(q.recovery_bytes?face_auth::recovery(record,secret.recovery):camera(uid,q.operation,q.display,chinese,secret.reference,pam));
     if(!accepted){if(record.failures<6)++record.failures;record.retry_after=now+(1u<<record.failures);return save(dir.n,filename,owner,group,record)?LOGIN_DENIED:LOGIN_ERROR;}
     record.failures=0;record.retry_after=0;
     // Persist recovery-code consumption before reporting success or disabling.

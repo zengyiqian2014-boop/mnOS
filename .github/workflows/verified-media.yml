@@ -1,0 +1,41 @@
+name: Verified installer boot
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/verified-media.yml'
+      - 'live/secure-media/**'
+      - 'live/configure.sh'
+      - 'live/overlay/usr/lib/mnos/apply-flavor'
+      - 'live/pack.sh'
+      - 'live/patch-installer-display.sh'
+      - 'live/overlay/usr/lib/mnos/install-system'
+      - 'live/overlay/usr/lib/mnos/verify-install-media'
+      - 'live/packages/**'
+      - 'live/tests/SealedBoot.Dockerfile'
+      - 'live/tests/installer-preflight.sh'
+      - 'live/tests/sealed-boot.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build Debian fixture with QEMU and UEFI
+        run: docker build -t mnos-media-tests - < live/tests/SealedBoot.Dockerfile
+      - name: Check Full and Lite installer prerequisites without access to a disk
+        run: |
+          docker run --rm --network none --init -e MNOS_PREFLIGHT_CONTAINER=1 \
+            -v "$PWD/live:/source:ro" mnos-media-tests bash /source/tests/installer-preflight.sh
+      - name: Check signed, modified, unenforced and ordinary boot paths
+        run: |
+          docker run --rm --network none --init --memory=4g \
+            -v "$PWD/live:/source:ro" mnos-media-tests bash /source/tests/sealed-boot.sh

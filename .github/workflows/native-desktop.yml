@@ -10,12 +10,24 @@ on:
     paths: ['native/**', '.github/workflows/native-desktop.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
+  policy:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    uses: ./.github/workflows/release-policy.yml
   desktop:
+    needs: policy
+    # PR and QA builds have no release tag. A tagged build must pass policy.
+    if: >-
+      !cancelled() && (needs.policy.result == 'success' ||
+      (needs.policy.result == 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.release_tag == '')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Build original native kernel and test graphical installation
         run: |
           docker build -t mnos-native-builder -f native/Builder.Dockerfile .
@@ -31,13 +43,13 @@ jobs:
           (cd native/build/desktop && tar -czf ../../../release/desktop-validation.tar.gz -- *.log *.png)
           git archive --format=tar.gz -o release/native-source.tar.gz HEAD native LICENSE .github/workflows/native-desktop.yml
           (cd release && sha256sum *.iso *.tar.gz *.png *.txt *.md > SHA256SUMS && sha256sum -c SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: native-desktop-logs
           path: native/build/desktop/*.log
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-desktop-release
           path: release/
@@ -46,11 +58,12 @@ jobs:
     needs: desktop
     if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
     runs-on: ubuntu-24.04
+    environment: mnos-release
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-desktop-release
           path: release

@@ -33,7 +33,7 @@ static bool configure(unsigned op) {
     gtk_box_pack_start(GTK_BOX(box),security::label(tr("Your password is always required. Enabled TOTP remains required too. A separate set of one-use recovery codes works when the camera is unavailable.","始终需要账号密码；已开启的 TOTP 仍需验证。相机不可用时可使用单独的一次性人脸恢复码。")),false,false,8);
     GtkWidget *consent=nullptr;
     if(op==LOGIN_ENROLL){
-        gtk_box_pack_start(GTK_BOX(box),security::label(tr("Ordinary RGB cameras cannot measure trusted 3D depth. Blink, head-turn and color checks can still be fooled by sophisticated replay. Face verification will apply to login, unlocking and privilege authentication. Non-graphical sessions require a face recovery code.","普通 RGB 摄像头没有可信的 3D 深度。眨眼、转头和颜色检查仍可能被精心制作的重放欺骗。开启后将用于登录、解锁和提权认证；非图形会话需要人脸恢复码。")),false,false,8);
+        gtk_box_pack_start(GTK_BOX(box),security::label(tr("Ordinary RGB cameras cannot measure trusted 3D depth. Blink, head-turn and color checks can still be fooled by sophisticated replay. Face verification will apply to login, unlocking and privilege authentication. PAM camera verification is limited to the LightDM login screen; unlocking, privilege authentication and other services require a face recovery code.","普通 RGB 摄像头没有可信的 3D 深度。眨眼、转头和颜色检查仍可能被精心制作的重放欺骗。开启后将用于登录、解锁和提权认证；PAM 摄像头验证仅限 LightDM 登录界面，解锁、提权和其他服务需要人脸恢复码。")),false,false,8);
         consent=gtk_check_button_new_with_label(tr("Enable additional face verification with these limitations","了解上述限制，启用附加人脸验证"));gtk_box_pack_start(GTK_BOX(box),consent,false,false,8);
     }
     gtk_box_pack_start(GTK_BOX(box),security::label(tr("Account password","账号密码")),false,false,4);

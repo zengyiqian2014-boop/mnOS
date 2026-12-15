@@ -141,14 +141,22 @@ struct Capture {
     }
 };
 struct View {
-    Capture &capture;GtkWidget *window{},*drawing{},*status{},*device{},*close{};guint timer=0;bool accepted=false;
-    View(Capture &c):capture(c) {
+    Capture &capture;GtkWidget *window{},*drawing{},*status{},*device{},*close{},*approve{};guint timer=0;bool accepted=false;
+    View(Capture &c,const char *transaction):capture(c) {
         window=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(window),i18n::text("人脸验证 / Face verification"));gtk_window_set_default_size(GTK_WINDOW(window),800,680);
         auto *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);gtk_container_set_border_width(GTK_CONTAINER(box),16);gtk_container_add(GTK_CONTAINER(window),box);
-        gtk_box_pack_start(GTK_BOX(box),security::label(i18n::text("普通摄像头 · 本地验证\n请按提示完成眨眼、转头和圆环颜色检测。密码和已开启的验证器仍需验证。")),false,false,0);
+        gtk_box_pack_start(GTK_BOX(box),security::label(transaction),false,false,0);
+        gtk_box_pack_start(GTK_BOX(box),security::label(mnos_text("Check the account and request before confirming.", "请核对账号与操作，确认是本人发起后再批准。")),false,false,0);
         device=security::label("");gtk_box_pack_start(GTK_BOX(box),device,false,false,0);
         drawing=gtk_drawing_area_new();gtk_widget_set_size_request(drawing,720,510);gtk_box_pack_start(GTK_BOX(box),drawing,true,true,0);
-        status=security::label(i18n::text("正在准备…"));gtk_box_pack_start(GTK_BOX(box),status,false,false,0);close=gtk_button_new_with_label(i18n::text("取消"));gtk_box_pack_start(GTK_BOX(box),close,false,false,0);
+        status=security::label(i18n::text("正在准备…"));gtk_box_pack_start(GTK_BOX(box),status,false,false,0);
+        auto *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+        close=gtk_button_new_with_label(i18n::text("取消"));
+        approve=gtk_button_new_with_label(mnos_text("Approve this request","批准本次操作"));
+        gtk_widget_set_sensitive(approve,false);
+        gtk_box_pack_start(GTK_BOX(actions),close,true,true,0);
+        gtk_box_pack_start(GTK_BOX(actions),approve,true,true,0);
+        gtk_box_pack_start(GTK_BOX(box),actions,false,false,0);
         g_signal_connect(drawing,"draw",G_CALLBACK((+[](GtkWidget *w,cairo_t *cr,gpointer data)->gboolean {
             auto *view=static_cast<View *>(data);std::lock_guard<std::mutex> guard(view->capture.mutex);auto &frame=view->capture.preview;
             double width=gtk_widget_get_allocated_width(w),height=gtk_widget_get_allocated_height(w);
@@ -161,14 +169,24 @@ struct View {
             unsigned color=view->capture.light;cairo_set_source_rgb(cr,color==0?.9:.3,color==1?.85:.3,color==2?.9:.3);cairo_set_line_width(cr,20);
             cairo_arc(cr,width/2,height/2,std::min(width,height)/2-12,0,2*CV_PI);cairo_stroke(cr);return false;
         })),this);
-        g_signal_connect_swapped(close,"clicked",G_CALLBACK((+[](View *view) {view->accepted=view->capture.done&&view->capture.success;view->capture.stop=true;gtk_widget_destroy(view->window);})),this);
+        g_signal_connect_swapped(close,"clicked",G_CALLBACK((+[](View *view) {
+            view->accepted=false;view->capture.stop=true;gtk_widget_destroy(view->window);
+        })),this);
+        g_signal_connect_swapped(approve,"clicked",G_CALLBACK((+[](View *view) {
+            if(!gtk_widget_is_sensitive(view->approve)||!view->capture.done||!view->capture.success)return;
+            view->accepted=true;gtk_widget_destroy(view->window);
+        })),this);
         g_signal_connect(window,"destroy",G_CALLBACK(gtk_main_quit),nullptr);
         timer=g_timeout_add(100,+[](gpointer data)->gboolean {
             auto *view=static_cast<View *>(data);std::lock_guard<std::mutex> guard(view->capture.mutex);
             gtk_label_set_text(GTK_LABEL(view->status),view->capture.message.c_str());gtk_widget_queue_draw(view->drawing);
             gtk_label_set_text(GTK_LABEL(view->device),view->capture.device_name.c_str());
-            if(view->capture.done&&view->capture.success) {view->accepted=true;view->timer=0;gtk_widget_destroy(view->window);return G_SOURCE_REMOVE;}
-            if(view->capture.done)gtk_button_set_label(GTK_BUTTON(view->close),i18n::text("完成 / 关闭"));return G_SOURCE_CONTINUE;
+            if(view->capture.done) {
+                if(view->capture.success)gtk_widget_set_sensitive(view->approve,true);
+                else gtk_button_set_label(GTK_BUTTON(view->close),i18n::text("完成 / 关闭"));
+                view->timer=0;return G_SOURCE_REMOVE;
+            }
+            return G_SOURCE_CONTINUE;
         },this);gtk_widget_show_all(window);
     }
     ~View() {if(timer)g_source_remove(timer);}

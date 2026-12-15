@@ -12,6 +12,20 @@ ifconfig lo 127.0.0.1 up 2>/dev/null
 
 mkdir -p /var/log /var/run /var/lock /tmp
 chmod 1777 /tmp
+mkdir -p /run/mnos
+chmod 0700 /run/mnos
+chmod 0600 /etc/shadow
+mkdir -p /home/user
+chown user:user /home/user
+chmod 0700 /home/user
+
+# The optional framebuffer desktop runs only after login as the ordinary user.
+for device in /dev/fb0 /dev/input/mice; do
+	[ ! -e "$device" ] || {
+		chown root:user "$device"
+		chmod 0660 "$device"
+	}
+done
 
 sleep 1
 for t in /dev/ttyS0 /dev/tty0; do

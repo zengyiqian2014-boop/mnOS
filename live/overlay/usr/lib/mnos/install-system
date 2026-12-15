@@ -9,9 +9,10 @@ fail() { echo "INSTALL ERROR: $*" >&2; exit 1; }
 check_environment() {
     for program in lsblk jq flock wipefs sgdisk partprobe udevadm mkfs.vfat mkfs.ext4 \
         mount umount mountpoint unsquashfs blkid chroot useradd chpasswd passwd \
-        systemctl update-initramfs update-grub efibootmgr; do
+        systemctl update-initramfs update-grub efibootmgr sha256sum cmp od tr grep; do
         command -v "$program" >/dev/null || fail "Installation image is missing $program; no disk changes were made."
     done
+    test -x /usr/lib/mnos/verify-install-media || fail 'The installation media verifier is missing or not executable. No disk changes were made.'
     if [ "$(dpkg --print-architecture)" = amd64 ]; then
         command -v grub-install >/dev/null || fail 'Installation image is missing grub-install; no disk changes were made.'
     fi
@@ -68,7 +69,7 @@ unset secret
 medium=/run/live/medium
 [ -r "$medium/live/filesystem.squashfs" ] && [ -r "$medium/live/filesystem.sha256" ] || fail 'Installation payload is missing.'
 stage 5 'Checking installation media' '检查安装介质'
-(cd "$medium/live" && sha256sum -c filesystem.sha256) || fail 'Installation media is damaged.'
+/usr/lib/mnos/verify-install-media || fail 'Cannot verify installation media. No disk changes were made.'
 arch=$(dpkg --print-architecture)
 case "$arch" in amd64) efi=x86_64-efi; suffix=x64 ;; arm64) efi=arm64-efi; suffix=aa64
     [ -d /sys/firmware/efi ] || fail 'ARM64 installation requires UEFI.' ;; *) fail 'Unsupported architecture.' ;; esac

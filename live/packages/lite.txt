@@ -11,6 +11,7 @@ dbus-user-session
 udev
 live-boot
 initramfs-tools
+busybox-static
 sudo
 libcap2-bin
 locales

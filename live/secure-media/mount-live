@@ -1,0 +1,95 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# /scripts/live in the signed initramfs. Do not call live-boot discovery,
+# persistence, networking, overlay discovery or its emergency shell.
+mount_top() { :; }
+mount_premount() { :; }
+mount_bottom() { :; }
+
+mnos_stop() {
+    echo "<2>mnOS: installer verification stopped ($1)." > /dev/kmsg
+    echo "MNOS MEDIA REJECTED ($1)" > /dev/console
+    # Never fall back to another medium, rescue init, or a root shell.
+    busybox poweroff -f
+    while :; do busybox sleep 3600; done
+}
+
+mnos_firmware() {
+    vars=/sys/firmware/efi/efivars
+    modprobe efivarfs 2>/dev/null || :
+    [ -d "$vars" ] || mnos_stop firmware-path
+    if ! grep -q " $vars efivarfs " /proc/mounts; then
+        mount -t efivarfs -o ro,nosuid,nodev,noexec efivarfs "$vars" || mnos_stop firmware-mount
+    fi
+    guid=8be4df61-93ca-11d2-aa0d-00e098032b8c
+    for var in SecureBoot SetupMode; do
+        state=$(busybox cat "$vars/$var-$guid" | busybox od -An -tu1 -j4 -N1 | busybox tr -d ' \n')
+        case "$var:$state" in SecureBoot:1|SetupMode:0) ;; *) mnos_stop "$var" ;; esac
+    done
+    # Leave efivarfs mounting policy for systemd on the verified root.
+    umount "$vars" || mnos_stop firmware-unmount
+}
+
+mnos_source() {
+    # Mount exactly one optical or raw USB ISO, and leave that device mounted
+    # so install-system will not offer it as an installation target.
+    tries=0
+    while [ "$tries" -lt 35 ]; do
+        for device in /sys/class/block/*; do
+            node=/dev/${device##*/}
+            [ -b "$node" ] || continue
+            case "$node" in /dev/ram*|/dev/loop*|/dev/dm-*|/dev/zram*) continue ;; esac
+            mount -t iso9660 -o ro,nodev,nosuid,noexec,norock "$node" "$src" 2>/dev/null || continue
+            if [ -f "$src/MNOS-BOOT.txt" ] && [ ! -L "$src/MNOS-BOOT.txt" ] &&
+                busybox cmp -s /etc/mnos-media/id "$src/MNOS-BOOT.txt"; then return 0; fi
+            umount "$src" || return 1
+        done
+        tries=$((tries+1))
+        sleep 1
+    done
+    return 1
+}
+
+mountroot() {
+    umask 022
+    echo 'MNOS MEDIA CHECK' > /dev/console
+    mnos_firmware || mnos_stop firmware
+    for driver in isofs loop squashfs overlay; do modprobe "$driver" 2>/dev/null || :; done
+    src=/run/live/source
+    medium=/run/live/medium
+    lower=/run/live/rootfs/filesystem.squashfs
+    cow=/run/live/overlay
+    mkdir -p "$src" "$lower" "$medium" "$cow" || mnos_stop directories
+    mnos_source || mnos_stop source
+    [ -d "$src/live" ] && [ ! -L "$src/live" ] || mnos_stop layout
+    # The signed format has one layer. Reject additions, including dotfiles.
+    for f in "$src/live/"* "$src/live/".[!.]* "$src/live/"..?*; do
+        [ ! -L "$f" ] || mnos_stop link
+        [ -e "$f" ] || continue
+        case "${f##*/}" in filesystem.squashfs|filesystem.sha256) ;; *) mnos_stop extra ;; esac
+        [ -f "$f" ] || mnos_stop type
+    done
+    payload=live/filesystem.squashfs
+    bytes=$(cat /etc/mnos-media/size) || mnos_stop size
+    [ "$(busybox stat -c '%s' "$src/$payload")" = "$bytes" ] || mnos_stop size
+    # Never use the copy on the removable device after verification. This
+    # also bounds tmpfs allocation by the expected signed length.
+    mount -t tmpfs -o "size=$((bytes+1048576)),mode=0755,nodev,nosuid,noexec" tmpfs "$medium" ||
+        mnos_stop memory
+    mkdir "$medium/live" || mnos_stop memory
+    cp "$src/$payload" "$medium/$payload" || mnos_stop copy
+    (cd "$medium/live" && busybox sha256sum -c /etc/mnos-media/filesystem.sha256) ||
+        mnos_stop digest
+    busybox cmp -s /etc/mnos-media/filesystem.sha256 "$src/live/filesystem.sha256" ||
+        mnos_stop metadata
+    cp /etc/mnos-media/filesystem.sha256 "$medium/live/" || mnos_stop manifest
+    cp /etc/mnos-media/filesystem.sha256 /run/live/mnos-sealed.sha256 || mnos_stop manifest
+    mount -t tmpfs -o remount,ro,nosuid,nodev,noexec tmpfs "$medium" || mnos_stop readonly
+    echo 'MNOS MEDIA VERIFIED' > /dev/console
+    busybox mount -t squashfs -o loop,ro "$medium/$payload" "$lower" || mnos_stop squashfs
+    mount -t tmpfs -o mode=0755 tmpfs "$cow" || mnos_stop overlay
+    mkdir "$cow/upper" "$cow/work" || mnos_stop overlay
+    mount -t overlay -o "lowerdir=$lower,upperdir=$cow/upper,workdir=$cow/work" overlay "$rootmnt" ||
+        mnos_stop overlay
+    [ -x "$rootmnt/sbin/init" ] || mnos_stop init
+}
