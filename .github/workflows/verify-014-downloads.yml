@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One release candidate only. No checkout, media execution, uploads, or release writes.
+name: Verify Native 0.14 download checksums
+on:
+  push:
+    branches: ['test/native-0.14-downloads']
+    paths: ['.github/workflows/verify-014-downloads.yml']
+permissions:
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'zengyiqian2014-boop/mnOS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Match each downloaded ZIP to the source build and its ISO to the tested media
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: cea3124447631de7cbe8641997c8afc597b7e64c
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          export LC_ALL=C
+          cd "$RUNNER_TEMP"
+          mkdir -m 700 verify-media
+          cd verify-media
+          repo="repos/$GITHUB_REPOSITORY"
+          verify_run() {
+            gh api "$repo/actions/runs/$1" | jq -e \
+              --arg path ".github/workflows/$2.yml" --arg sha "$SOURCE" --arg r "$GITHUB_REPOSITORY" '
+              .head_sha == $sha and .head_branch == "main" and .event == "push" and
+              .path == $path and .repository.full_name == $r and .head_repository.full_name == $r and
+              .status == "completed" and .conclusion == "success"' >/dev/null
+          }
+          verify_run 49536077472 native-desktop
+          verify_run 49536077449 native-linux-guest
+          check_zip() {
+            local run=$1 id=$2 name=$3 bytes=$4 sha=$5
+            gh api "$repo/actions/artifacts/$id" | jq -e \
+              --argjson run "$run" --arg name "$name" --arg sha "$sha" --arg src "$SOURCE" --argjson size "$bytes" '
+              .workflow_run.id == $run and .workflow_run.head_sha == $src and
+              .workflow_run.repository_id == 1418872707 and .workflow_run.head_repository_id == 1418872707 and
+              .workflow_run.head_branch == "main" and .expired == false and .name == $name and
+              .digest == ("sha256:"+$sha) and .size_in_bytes == $size' >/dev/null
+            gh api "$repo/actions/artifacts/$id/zip" > "$name.zip"
+            test "$(stat -c %s "$name.zip")" = "$bytes"
+            echo "$sha  $name.zip" | sha256sum --check --strict -
+            test "$(unzip -p "$name.zip" SOURCE_COMMIT.txt)" = "$SOURCE"
+            unzip -p "$name.zip" SHA256SUMS > "$name.manifest"
+          }
+          check_zip 49536077472 16880900804 native-full-arm64 12740388 984dae42c7fed34927c5361fb41a81bc433c5bc2f7a6a798206b70c6b047085c
+          check_zip 49536077472 16880885855 native-lite-amd64 13250963 37830de9d9039da7c7fc8194893130db703118253cedee6bd1f78c269b4769a0
+          check_zip 49536077472 16879888856 native-full-amd64 13251991 4ffa13a4200df4f67eb59516f4636025cbbd7534e12ab31d46299779e87d5537
+          check_zip 49536077472 16879444013 native-lite-arm64 12740358 0217f178aa995862c811ad0956883001214e58dd5d9003f6264933159b191a5b
+          check_zip 49536077449 16907923053 native-apps-arm64 755691016 50840edb514495d8274382c4c7b6042fc6a3236676638a91be1713ad1d51024e
+          check_zip 49536077449 16907258688 native-apps-amd64 756739592 08acb4dc8e97bc3c91c7d8c0ec916edf72727252c463974d31ea9ab44c241068
+          check_zip 49536077449 16907173578 native-linux-guest-release 3772583863 a6747b469e23f3f997840da425d0c5f4fcb5b7a0e2f2e4c7dbb8a6df78102d1e
+          # Hash fixed members without extracting or executing supplied paths.
+          member_digest() {
+            local archive=$1 member=$2 expected actual
+            expected=$(awk -v f="$member" '$2==f {print $1; n++} END {exit n!=1}' "$archive.manifest")
+            [[ $expected =~ ^[a-f0-9]{64}$ ]]
+            actual=$(unzip -p "$archive.zip" "$member" | sha256sum | cut -d ' ' -f1)
+            test "$actual" = "$expected"
+            printf '%s' "$actual"
+          }
+          release=native-linux-guest-release
+          echo "Native 0.14 ISO checksums for $SOURCE" >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            for kind in full lite apps; do
+              file="native-$kind-$arch"
+              case $kind in
+                full) iso="mnOS-native-standalone-$arch.iso" ;;
+                lite) iso="mnOS-native-lite-$arch.iso" ;;
+                apps) iso="mnOS-native-linux-apps-preview-$arch.iso" ;;
+              esac
+              digest=$(member_digest "$file" "$iso")
+              if [[ $kind == apps ]]; then
+                tested=$(member_digest "$release" "$iso")
+                test "$digest" = "$tested"
+                printf 'MATCH %s retained release and per-architecture download\n' "$arch"
+              fi
+              size=$(unzip -l "$file.zip" "$iso" | awk -v m="$iso" '$NF==m {print $1}')
+              [[ $size =~ ^[1-9][0-9]*$ ]]
+              printf 'ISO %s %s %s %s\n' "$file" "$iso" "$size" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          for member in mnos-native-source.tar.gz linux-guest-upstream-sources.tar debian-corresponding-sources.tar native-installation-validation.tar.gz; do
+            hash=$(member_digest "$release" "$member")
+            printf 'SOURCE %s %s\n' "$member" "$hash"
+          done
+          echo 'PASS six download archives, both release images and corresponding source archives'
